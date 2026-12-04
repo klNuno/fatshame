@@ -8,3 +8,24 @@ publish.workspace = true
 
 [dependencies]
 fatshame-scan = { path = "../scan" }
+# The window and input layer (egui-winit re-exports winit), a CPU
+# rasterizer and a plain blit: no GPU driver, so it runs on VMs, RDP and old
+# PCs, and the working set stays small.
+egui-winit = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "links"] }
+softbuffer = { version = "0.4", default-features = false }
+egui_software_backend = { path = "vendor/egui_software_backend", features = ["rayon"] }
+egui = { version = "0.38", default-features = false }
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
+sys-locale = "0.3"
+
+[target.'cfg(not(windows))'.dependencies]
+egui = { version = "0.38", default-features = false, features = ["default_fonts"] }
+libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+egui-winit = { version = "0.38", default-features = false, features = ["x11", "wayland"] }
+winit = { version = "0.30", default-features = false, features = ["x11", "wayland", "wayland-dlopen"] }
+softbuffer = { version = "0.4", default-features = false, features = ["x11", "x11-dlopen", "wayland", "wayland-dlopen"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_UI_Shell", "Win32_System_WindowsProgramming"] }
