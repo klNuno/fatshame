@@ -166,10 +166,9 @@ impl Batch {
                 break;
             }
             let len = u32_at(b, at + 4)? as usize;
-            if len < 16 || at + len > used {
-                break;
-            }
-            if self.attribute(&mut r, kind, &b[at..at + len]).is_none() {
+            // An attribute that overruns the record damages it whole: what
+            // came before it may be all that is left of the file.
+            if len < 16 || at + len > used || self.attribute(&mut r, kind, &b[at..at + len]).is_none() {
                 self.names.truncate(names);
                 self.text.truncate(text);
                 return None;
@@ -1185,5 +1184,25 @@ mod tests {
         mft.add(&batch);
         let e = mft.check_read(4).unwrap_err();
         assert!(e.contains("2 in-use") && e.contains("record 5"), "{e}");
+    }
+
+    #[test]
+    fn an_attribute_overrunning_its_record_rejects_the_whole_record() {
+        let mut r = record(1, 0, &[si(0), file_name(5, "a.txt", 1)]);
+        let at = 56 + si(0).len();
+        assert_eq!(u32_at(&r, at), Some(ATTR_FILE_NAME));
+        // A name attribute that claims to run past the used bytes.
+        r[at + 4..at + 8].copy_from_slice(&0x2000u32.to_le_bytes());
+        let mut too_short = record(1, 0, &[si(0), file_name(5, "b.txt", 1)]);
+        too_short[at + 4..at + 8].copy_from_slice(&8u32.to_le_bytes());
+        let mut chunk = [r, too_short].concat();
+        let mut batch = Batch::default();
+        batch.parse(9, &mut chunk, RECORD);
+        assert!(batch.records.is_empty(), "{:?}", batch.records);
+        assert!(batch.names.is_empty() && batch.text.is_empty());
+        assert_eq!(batch.damaged, vec![9, 10]);
+        let mut mft = Mft::new(Path::new("C:\\\\"), 2);
+        mft.add(&batch);
+        assert!(mft.check_read(2).unwrap_err().contains("2 in-use"));
     }
 }

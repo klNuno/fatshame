@@ -141,7 +141,7 @@ impl ResultView {
                 self.tab = Tab::Map;
             }
             Some(TableEvent::Reveal(id)) => shell::reveal(&tree.path(id), tree.node(id).is_dir()),
-            Some(TableEvent::Copy(id)) => ui.ctx().copy_text(tree.path(id).display().to_string()),
+            Some(TableEvent::Copy(id)) => shell::copy_path(ui.ctx(), &tree.path(id)),
             None => {}
         }
         match map_event {
@@ -155,7 +155,7 @@ impl ResultView {
                 self.table.reveal(tree, id);
             }
             Some(MapEvent::Reveal(id)) => shell::reveal(&tree.path(id), tree.node(id).is_dir()),
-            Some(MapEvent::Copy(id)) => ui.ctx().copy_text(tree.path(id).display().to_string()),
+            Some(MapEvent::Copy(id)) => shell::copy_path(ui.ctx(), &tree.path(id)),
             None => {}
         }
         // Backspace or the back mouse button: up one level.

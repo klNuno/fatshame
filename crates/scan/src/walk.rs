@@ -140,6 +140,29 @@ impl Local {
     }
 }
 
+/// An absolute Windows path, as UTF-16 code units, in its `\\?\` form,
+/// which lifts the 260-character limit and wants backslashes only.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn long_path_units(mut path: Vec<u16>) -> Vec<u16> {
+    const SLASH: u16 = b'/' as u16;
+    const BACKSLASH: u16 = b'\\' as u16;
+    let units = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+    for c in &mut path {
+        if *c == SLASH {
+            *c = BACKSLASH;
+        }
+    }
+    if path.starts_with(&units(r"\\?\")) {
+        return path;
+    }
+    let (mut out, rest) = match path.strip_prefix(&units(r"\\")[..]) {
+        Some(unc) => (units(r"\\?\UNC\"), unc),
+        None => (units(r"\\?\"), &path[..]),
+    };
+    out.extend_from_slice(rest);
+    out
+}
+
 /// What a folder listing call that failed with Win32 `error` means.
 #[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -548,5 +571,17 @@ mod tests {
         assert_eq!(t.name(1), "a\u{fffd}b");
         assert_eq!(t.path(1).as_os_str().as_bytes(), b"/v/a\xed\xa0\x80b");
         assert_eq!(t.path(2), Path::new("/v/ok"));
+    }
+
+    #[test]
+    fn long_paths_keep_every_utf16_unit() {
+        let units = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+        let mut odd = units("C:/data/x");
+        odd.push(0xd800);
+        let mut want = units(r"\\?\C:\data\x");
+        want.push(0xd800);
+        assert_eq!(long_path_units(odd), want);
+        assert_eq!(long_path_units(units(r"\\srv\share\a")), units(r"\\?\UNC\srv\share\a"));
+        assert_eq!(long_path_units(units(r"\\?\D:\")), units(r"\\?\D:\"));
     }
 }

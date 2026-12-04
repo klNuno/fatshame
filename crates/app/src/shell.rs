@@ -1,4 +1,4 @@
-//! Hands a path to the OS file manager.
+//! Hands a path to the OS file manager or the clipboard.
 
 use std::path::Path;
 use std::process::Command;
@@ -25,6 +25,59 @@ pub fn reveal(path: &Path, is_dir: bool) {
     {
         let target = if is_dir { path } else { path.parent().unwrap_or(path) };
         let _ = Command::new("xdg-open").arg(target).spawn();
+    }
+}
+
+/// Puts a path on the clipboard: on Windows as its own UTF-16, so a name
+/// that is not valid Unicode pastes as the file system holds it; as text
+/// elsewhere, or when the clipboard is busy.
+pub fn copy_path(ctx: &egui::Context, path: &Path) {
+    #[cfg(windows)]
+    if copy_wide(path) {
+        return;
+    }
+    ctx.copy_text(path.display().to_string());
+}
+
+/// `CF_UNICODETEXT` straight from the path's code units. False when the
+/// clipboard could not be opened or filled.
+#[cfg(windows)]
+fn copy_wide(path: &Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::GlobalFree;
+    use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
+    use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
+    const CF_UNICODETEXT: u32 = 13;
+
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    // SAFETY: a fresh movable block of the text's size, written while
+    // locked; the clipboard owns it once SetClipboardData succeeds, and it
+    // is freed here on every other way out.
+    unsafe {
+        let mem = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2);
+        if mem.is_null() {
+            return false;
+        }
+        let dst = GlobalLock(mem);
+        if dst.is_null() {
+            GlobalFree(mem);
+            return false;
+        }
+        std::ptr::copy_nonoverlapping(wide.as_ptr(), dst.cast::<u16>(), wide.len());
+        GlobalUnlock(mem);
+        // Owned by our window (the one just clicked): with a null owner,
+        // EmptyClipboard makes SetClipboardData fail, as documented.
+        if OpenClipboard(GetActiveWindow()) == 0 {
+            GlobalFree(mem);
+            return false;
+        }
+        let done = EmptyClipboard() != 0 && !SetClipboardData(CF_UNICODETEXT, mem).is_null();
+        CloseClipboard();
+        if !done {
+            GlobalFree(mem);
+        }
+        done
     }
 }
 

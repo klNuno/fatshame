@@ -25,17 +25,11 @@ pub struct Context {
 
 /// `\\?\` lifts the 260-character limit; it needs an absolute path with
 /// backslashes only.
+/// UTF-16 from the OsStr: a folder name with a lone surrogate stays exact.
 fn long_path(root: &Path) -> Result<Vec<u16>, ScanError> {
+    use std::os::windows::ffi::OsStrExt;
     let abs = std::path::absolute(root).map_err(|e| ScanError::Io(root.to_path_buf(), e))?;
-    let s = abs.to_string_lossy().replace('/', "\\");
-    let s = if s.starts_with(r"\\?\") {
-        s
-    } else if let Some(unc) = s.strip_prefix(r"\\") {
-        format!(r"\\?\UNC\{unc}")
-    } else {
-        format!(r"\\?\{s}")
-    };
-    Ok(s.encode_utf16().collect())
+    Ok(super::long_path_units(abs.as_os_str().encode_wide().collect()))
 }
 
 fn cluster_size(path: &[u16]) -> u64 {
