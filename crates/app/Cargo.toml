@@ -1,0 +1,10 @@
+[package]
+name = "fatshame"
+description = "Shows what fills your disk, fast"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+fatshame-scan = { path = "../scan" }

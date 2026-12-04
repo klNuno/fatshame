@@ -1,0 +1,11 @@
+[package]
+name = "fatshame-scan"
+description = "Scans a drive or folder into a flat size tree: NTFS file layout when it can, a parallel walk otherwise"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "fatshame-cli"
+path = "src/bin/cli.rs"
