@@ -116,6 +116,29 @@ pub fn drive(p: &Painter, rect: Rect, color: Color32, light: Color32) {
 }
 
 /// The small "i" of a details tooltip.
+/// A shield: the elevation mark.
+pub fn shield(p: &Painter, rect: Rect, color: Color32) {
+    let s = rect.width().min(rect.height());
+    let o = rect.center() - vec2(s, s) * 0.5;
+    let at = |x: f32, y: f32| o + vec2(x, y) * s;
+    let pts = vec![
+        at(0.5, 0.06),
+        at(0.86, 0.2),
+        at(0.84, 0.5),
+        at(0.74, 0.72),
+        at(0.5, 0.94),
+        at(0.26, 0.72),
+        at(0.16, 0.5),
+        at(0.14, 0.2),
+    ];
+    p.add(PathShape::closed_line(pts, PathStroke::new(1.6, color)));
+    p.add(PathShape::convex_polygon(
+        vec![at(0.5, 0.2), at(0.72, 0.29), at(0.7, 0.5), at(0.62, 0.66), at(0.5, 0.78)],
+        color,
+        Stroke::NONE,
+    ));
+}
+
 pub fn info(p: &Painter, rect: Rect, color: Color32) {
     let c = rect.center();
     let r = rect.width().min(rect.height()) * 0.5 - 1.0;

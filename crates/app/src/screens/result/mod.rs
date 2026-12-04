@@ -197,7 +197,7 @@ impl ResultView {
         let time = t().scanned_in.replace("{time}", &fmt::duration(scan.elapsed));
         widgets::chip(&mut right, &time, P.fg_muted, None);
         let (engine, icon): (&str, Option<widgets::Icon>) = match scan.engine {
-            Engine::Ntfs => (t().engine_fast, Some(icons::bolt)),
+            Engine::Ntfs | Engine::Mft => (t().engine_fast, Some(icons::bolt)),
             _ => (t().engine_walk, None),
         };
         widgets::chip(&mut right, engine, if icon.is_some() { P.accent } else { P.fg_muted }, icon);

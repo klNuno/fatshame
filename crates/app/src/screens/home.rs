@@ -9,13 +9,13 @@ use crate::drives::{Drive, EngineGuess};
 use crate::fmt;
 use crate::i18n::t;
 use crate::theme::{self, PALETTE as P, icons, motion, radius, space, text};
-use crate::widgets::{self, font, semi};
+use crate::widgets::{self, ButtonKind, font, semi};
 
 const CARD_W: f32 = 300.0;
 const CARD_H: f32 = 164.0;
 const GAP: f32 = 16.0;
 
-pub fn show(ui: &mut Ui, drives: &[Drive], admin: bool, born: f64) -> Option<Action> {
+pub fn show(ui: &mut Ui, drives: &[Drive], admin: bool, offer_elevate: bool, born: f64) -> Option<Action> {
     let mut action = None;
     let full = ui.max_rect();
     let cols = (((full.width() - 2.0 * space::XL * 2.0 + GAP) / (CARD_W + GAP)).floor() as usize).clamp(1, 4);
@@ -42,10 +42,16 @@ pub fn show(ui: &mut Ui, drives: &[Drive], admin: bool, born: f64) -> Option<Act
         widgets::with_alpha(P.fg_muted, enter),
     );
 
-    // The elevation hint sits right of the wordmark on Windows.
-    if cfg!(windows) && !admin {
-        let r = Rect::from_min_size(pos2(left + grid_w - 300.0, top + 22.0), vec2(300.0, 30.0));
+    // Not elevated on Windows: the offer to restart elevated sits right of
+    // the wordmark, after the engine it gets now and why.
+    if offer_elevate {
+        let r = Rect::from_min_size(pos2(left + grid_w - 520.0, top + 18.0), vec2(520.0, 36.0));
         let mut child = ui.new_child(UiBuilder::new().max_rect(r).layout(egui::Layout::right_to_left(egui::Align::Center)));
+        child.set_opacity(enter);
+        if widgets::button(&mut child, ButtonKind::Secondary, t().restart_admin, Some(icons::shield)).clicked() {
+            action = Some(Action::Elevate);
+        }
+        child.add_space(space::SM);
         widgets::info_dot(&mut child, t().admin_hint);
         widgets::chip(&mut child, t().engine_walk, P.fg_muted, None);
     }

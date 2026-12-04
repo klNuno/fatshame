@@ -48,6 +48,8 @@ pub enum ButtonKind {
     Primary,
     /// A quiet button on a card.
     Ghost,
+    /// A raised neutral button: an offer next to a hint, never the main action.
+    Secondary,
 }
 
 /// A button with an optional painted icon.
@@ -68,6 +70,10 @@ pub fn button(
         ButtonKind::Primary => {
             let fill = theme::mix(P.fg, 0.14 * hover, P.accent);
             (fill, P.accent_fg, Stroke::NONE)
+        }
+        ButtonKind::Secondary => {
+            let fill = theme::mix(P.bg_card_hover, 1.0 - hover, P.bg_elevated);
+            (fill, P.fg, Stroke::new(1.0, theme::mix(P.fg_subtle, hover, P.border)))
         }
         ButtonKind::Ghost => {
             let fill = theme::mix(P.bg_card_hover, hover, P.bg_muted);

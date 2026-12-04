@@ -21,12 +21,16 @@ pub enum Screen {
 pub enum Action {
     Scan(PathBuf),
     Home,
+    /// Start again elevated (Windows UAC), then quit.
+    Elevate,
 }
 
 pub struct App {
     screen: Screen,
     pub drives: Vec<Drive>,
     pub admin: bool,
+    /// The "restart as administrator" offer shows on the home screen.
+    pub offer_elevate: bool,
     /// When the home screen last appeared, for its entrance.
     pub home_born: f64,
     /// Command line picks applied to the first result.
@@ -39,9 +43,11 @@ impl App {
             screen: Screen::Home,
             drives: drives::list(),
             admin: drives::is_admin(),
+            offer_elevate: false,
             home_born: 0.0,
             pending: None,
         };
+        app.offer_elevate = (cfg!(windows) && !app.admin) || args.show_elevate;
         if let Some(n) = args.demo {
             app.screen = Screen::Scanning(Box::new(screens::scanning::State::new(Job::demo(n, ctx.clone()))));
         } else if let Some(path) = args.scan.clone() {
@@ -58,6 +64,12 @@ impl App {
     fn act(&mut self, action: Action, ui: &Ui) {
         match action {
             Action::Scan(path) => self.start(path, ui.ctx()),
+            Action::Elevate => {
+                // Refused at the UAC prompt: stay as is, no error.
+                if crate::shell::relaunch_elevated() {
+                    std::process::exit(0);
+                }
+            }
             Action::Home => {
                 self.drives = drives::list();
                 self.home_born = ui.input(|i| i.time);
@@ -92,7 +104,7 @@ impl App {
         let mut action = None;
         CentralPanel::default().frame(Frame::new().fill(P.bg)).show(ui, |ui| {
             action = match &mut self.screen {
-                Screen::Home => screens::home::show(ui, &self.drives, self.admin, self.home_born),
+                Screen::Home => screens::home::show(ui, &self.drives, self.admin, self.offer_elevate, self.home_born),
                 Screen::Scanning(state) => screens::scanning::show(ui, state),
                 Screen::Result(view) => view.show(ui),
                 Screen::Failed { path, message } => screens::scanning::failed(ui, path, message),

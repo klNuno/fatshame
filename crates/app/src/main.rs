@@ -27,6 +27,8 @@ pub struct Args {
     pub select: Option<String>,
     pub zoom: Option<String>,
     pub tab: Option<String>,
+    /// Shows the "restart as administrator" offer on any OS, for captures.
+    pub show_elevate: bool,
 }
 
 fn parse_args() -> Args {
@@ -41,6 +43,7 @@ fn parse_args() -> Args {
             Some("--select") => args.select = value(),
             Some("--zoom") => args.zoom = value(),
             Some("--tab") => args.tab = value(),
+            Some("--show-elevate") => args.show_elevate = true,
             _ => {}
         }
     }
@@ -54,7 +57,12 @@ fn main() {
         .with_title("fatshame")
         .with_app_id("fatshame")
         .with_inner_size([1280.0, 800.0])
-        .with_min_inner_size([760.0, 480.0]);
+        .with_min_inner_size([760.0, 480.0])
+        .with_icon(std::sync::Arc::new(egui::IconData {
+            rgba: include_bytes!("../assets/icon-64.rgba").to_vec(),
+            width: 64,
+            height: 64,
+        }));
     let started = window::run(
         viewport,
         Box::new(move |ctx| {
