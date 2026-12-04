@@ -1,9 +1,11 @@
 //! fatshame-scan: turns a drive or a folder into a [`Tree`] of sizes.
 //!
-//! Two engines fill the same tree:
+//! Three engines fill the same tree:
 //! - `ntfs` (Windows, admin): reads the volume's file layout in bulk with
 //!   `FSCTL_QUERY_FILE_LAYOUT`, names, parents and sizes in one pass, without
 //!   opening a single folder;
+//! - `mft` (Windows, admin): reads `$MFT` off the volume and parses its
+//!   records itself, same tree rules as `ntfs`;
 //! - `walk`: a directory walk, the fallback for FAT, exFAT, network shares,
 //!   a subfolder, no admin, and every other OS.
 
@@ -21,12 +23,14 @@ pub use tree::{flags, Entry, ExtStat, Node, NodeId, Tree, NONE};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Engine {
-    /// `ntfs` for the root of a local NTFS volume when the process may open
-    /// it, `walk` otherwise.
+    /// For the root of a local NTFS volume the process may open: `mft`, or
+    /// `ntfs` if it fails; `walk` otherwise.
     #[default]
     Auto,
     Ntfs,
     Walk,
+    /// Raw `$MFT` reader, `Auto`'s first choice.
+    Mft,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -89,25 +93,47 @@ pub fn scan(root: &Path, options: &ScanOptions, progress: &Progress) -> Result<S
             let (tree, denied) = scan_ntfs(root, options, progress)?;
             (tree, Engine::Ntfs, denied)
         }
-        Engine::Auto => match scan_ntfs(root, options, progress) {
-            Ok((tree, denied)) => (tree, Engine::Ntfs, denied),
-            Err(ScanError::NtfsUnavailable(_)) => {
+        // Fastest first: raw `$MFT`, then the file layout, then the walk.
+        // Any failure but a cancel falls through to the next engine.
+        Engine::Auto => {
+            let reset = || {
                 progress.files.store(0, Ordering::Relaxed);
                 progress.dirs.store(0, Ordering::Relaxed);
                 progress.bytes.store(0, Ordering::Relaxed);
-                let (tree, denied) = walk::scan(root, options, progress)?;
-                (tree, Engine::Walk, denied)
+            };
+            let mut attempt = None;
+            for (engine, run) in [(Engine::Mft, scan_mft as EngineFn), (Engine::Ntfs, scan_ntfs as EngineFn)] {
+                match run(root, options, progress) {
+                    Ok((tree, denied)) => {
+                        attempt = Some((tree, engine, denied));
+                        break;
+                    }
+                    Err(ScanError::Cancelled) => return Err(ScanError::Cancelled),
+                    Err(_) => reset(),
+                }
             }
-            Err(e) => return Err(e),
-        },
+            match attempt {
+                Some(done) => done,
+                None => {
+                    let (tree, denied) = walk::scan(root, options, progress)?;
+                    (tree, Engine::Walk, denied)
+                }
+            }
+        }
         Engine::Walk => {
             let (tree, denied) = walk::scan(root, options, progress)?;
             (tree, Engine::Walk, denied)
+        }
+        Engine::Mft => {
+            let (tree, denied) = scan_mft(root, options, progress)?;
+            (tree, Engine::Mft, denied)
         }
     };
     tree.finish();
     Ok(Scan { tree, engine, elapsed: clock.elapsed(), denied })
 }
+
+type EngineFn = fn(&Path, &ScanOptions, &Progress) -> Result<(Tree, u64), ScanError>;
 
 fn scan_ntfs(root: &Path, options: &ScanOptions, progress: &Progress) -> Result<(Tree, u64), ScanError> {
     let Some(letter) = ntfs::volume_root(root) else {
@@ -124,6 +150,22 @@ fn scan_ntfs(root: &Path, options: &ScanOptions, progress: &Progress) -> Result<
     {
         let _ = (letter, options, progress);
         Err(ScanError::NtfsUnavailable("the NTFS engine runs on Windows only".into()))
+    }
+}
+
+fn scan_mft(root: &Path, options: &ScanOptions, progress: &Progress) -> Result<(Tree, u64), ScanError> {
+    let Some(letter) = ntfs::volume_root(root) else {
+        return Err(ScanError::NtfsUnavailable(format!("{} is not a volume root", root.display())));
+    };
+    #[cfg(windows)]
+    {
+        let readers = if options.threads == 0 { walk::MAX_THREADS } else { walk::threads(options.threads) };
+        ntfs::scan_mft(root, letter, readers, progress)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (letter, options, progress);
+        Err(ScanError::NtfsUnavailable("the MFT engine runs on Windows only".into()))
     }
 }
 

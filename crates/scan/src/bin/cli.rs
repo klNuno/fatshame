@@ -1,4 +1,4 @@
-//! `fatshame-cli <path> [--engine auto|ntfs|walk] [--threads N] [--top N] [--at SUB] [--json]`:
+//! `fatshame-cli <path> [--engine auto|ntfs|mft|walk] [--threads N] [--top N] [--at SUB] [--json]`:
 //! scans, prints the time, the totals and the biggest children of the root;
 //! `--at SUB` lists the children of that folder of the tree instead of the
 //! root's (`Windows/System32`, matched by name); `--json` prints one JSON
@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use fatshame_scan::{peak_memory_bytes, scan, Engine, Progress, ScanOptions};
 
-const USAGE: &str = "usage: fatshame-cli <path> [--engine auto|ntfs|walk] [--threads N] [--top N] [--at SUB] [--json]";
+const USAGE: &str = "usage: fatshame-cli <path> [--engine auto|ntfs|mft|walk] [--threads N] [--top N] [--at SUB] [--json]";
 
 fn main() {
     let mut args = std::env::args().skip(1);
@@ -23,6 +23,7 @@ fn main() {
                 options.engine = match args.next().as_deref() {
                     Some("ntfs") => Engine::Ntfs,
                     Some("walk") => Engine::Walk,
+                    Some("mft") => Engine::Mft,
                     _ => Engine::Auto,
                 }
             }
@@ -53,6 +54,7 @@ fn main() {
     if json {
         let engine = match result.engine {
             Engine::Ntfs => "ntfs",
+            Engine::Mft => "mft",
             _ => "walk",
         };
         println!(

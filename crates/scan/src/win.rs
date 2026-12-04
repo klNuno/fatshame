@@ -18,6 +18,7 @@ pub const GENERIC_READ: u32 = 0x8000_0000;
 pub const FILE_SHARE_READ: u32 = 1;
 pub const FILE_SHARE_WRITE: u32 = 2;
 pub const OPEN_EXISTING: u32 = 3;
+pub const FILE_FLAG_NO_BUFFERING: u32 = 0x2000_0000;
 pub const FILE_SHARE_DELETE: u32 = 4;
 pub const FILE_LIST_DIRECTORY: u32 = 1;
 pub const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
@@ -78,6 +79,17 @@ pub struct PROCESS_MEMORY_COUNTERS {
     pub PeakPagefileUsage: usize,
 }
 
+/// OVERLAPPED with the offset arm of its union.
+#[repr(C)]
+#[derive(Default)]
+pub struct OVERLAPPED {
+    pub internal: usize,
+    pub internal_high: usize,
+    pub offset: u32,
+    pub offset_high: u32,
+    pub event: usize,
+}
+
 #[link(name = "kernel32")]
 unsafe extern "system" {
     pub fn FindFirstFileExW(name: *const u16, level: i32, data: *mut WIN32_FIND_DATAW, search: i32, filter: *const c_void, flags: u32) -> HANDLE;
@@ -109,6 +121,7 @@ unsafe extern "system" {
         overlapped: *mut c_void,
     ) -> BOOL;
     pub fn CloseHandle(handle: HANDLE) -> BOOL;
+    pub fn ReadFile(file: HANDLE, buffer: *mut c_void, len: u32, read: *mut u32, overlapped: *mut OVERLAPPED) -> BOOL;
     pub fn GetFileInformationByHandleEx(file: HANDLE, class: i32, info: *mut c_void, len: u32) -> BOOL;
     pub fn GetCurrentProcess() -> HANDLE;
     pub fn K32GetProcessMemoryInfo(process: HANDLE, counters: *mut PROCESS_MEMORY_COUNTERS, cb: u32) -> BOOL;

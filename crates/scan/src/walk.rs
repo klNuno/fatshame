@@ -433,7 +433,9 @@ mod tests {
         let dir = TempDir::new("auto");
         let auto = scan(&dir.0, &ScanOptions::default(), &Progress::default()).unwrap();
         assert_eq!(auto.engine, Engine::Walk);
-        let forced = ScanOptions { engine: Engine::Ntfs, threads: 0 };
-        assert!(matches!(scan(&dir.0, &forced, &Progress::default()), Err(ScanError::NtfsUnavailable(_))));
+        for engine in [Engine::Ntfs, Engine::Mft] {
+            let forced = ScanOptions { engine, threads: 0 };
+            assert!(matches!(scan(&dir.0, &forced, &Progress::default()), Err(ScanError::NtfsUnavailable(_))));
+        }
     }
 }

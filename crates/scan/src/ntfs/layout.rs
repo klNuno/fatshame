@@ -113,7 +113,7 @@ pub struct Streams {
 
 /// The named stream holding a WOF-compressed file's (CompactOS, `compact
 /// /exe`) clusters; the unnamed `$DATA` keeps the logical length.
-const WOF_STREAM: &str = "WofCompressedData";
+pub const WOF_STREAM: &str = "WofCompressedData";
 
 /// Whether a stream identifier (UTF-16, `:name:$DATA` or `name`) is `name`.
 fn names_stream(identifier: &[u8], name: &str) -> bool {
@@ -227,7 +227,6 @@ impl Layout {
     }
 
     fn entry(&mut self, bytes: &[u8]) -> Result<(), Invalid> {
-        self.entries += 1;
         let attrs = u32_at(bytes, 12).unwrap_or(0);
         let rec = u64_at(bytes, 16).unwrap_or(0) & MASK48;
         let rec = u32::try_from(rec).map_err(|_| Invalid("record number past 2^32"))?;
@@ -236,20 +235,32 @@ impl Layout {
         let extra = u32_at(bytes, 32).unwrap_or(0) as usize;
         let modified = if extra != 0 { u64_at(bytes, extra + 16).map_or(0, filetime_to_unix) } else { 0 };
         let streams = layout_streams(bytes, first_stream).ok_or(Invalid("stream past the entry"))?;
-        let is_dir = attrs & FILE_ATTRIBUTE_DIRECTORY != 0;
+        let mut names = std::mem::take(&mut self.names);
+        if rec != ROOT_RECORD && !layout_names(bytes, first_name, &mut names) {
+            self.names = names;
+            return Err(Invalid("name past the entry"));
+        }
+        let listed = names.iter().map(|(parent, range)| (*parent, &bytes[range.clone()]));
+        self.record(rec, attrs, modified, streams, listed);
+        self.names = names;
+        Ok(())
+    }
 
+    /// Adds one file record, whichever reader found it: its attributes
+    /// (`FILE_ATTRIBUTE_*`, DIRECTORY included), last write time (Unix
+    /// seconds), stream sums and names as (parent reference, UTF-16LE
+    /// bytes), DOS-only names already left out. The first name gets the
+    /// bytes, the others are hard links.
+    pub fn record<'a>(&mut self, rec: u32, attrs: u32, modified: u32, streams: Streams, names: impl Iterator<Item = (u64, &'a [u8])>) {
+        self.entries += 1;
+        let is_dir = attrs & FILE_ATTRIBUTE_DIRECTORY != 0;
         if rec == ROOT_RECORD {
             let root = self.tree.node_mut(0);
             root.alloc = streams.index_alloc;
             root.modified = modified;
-            return Ok(());
+            return;
         }
-
-        let mut names = std::mem::take(&mut self.names);
-        if !layout_names(bytes, first_name, &mut names) {
-            self.names = names;
-            return Err(Invalid("name past the entry"));
-        }
+        let mut names = names.peekable();
         let mut entry = Entry { modified, ..Default::default() };
         if attrs & FILE_ATTRIBUTE_HIDDEN != 0 {
             entry.flags |= flags::HIDDEN;
@@ -265,22 +276,21 @@ impl Layout {
             entry.alloc = streams.index_alloc;
         } else {
             // NTFS's own sparse files report their clusters, not their length.
-            let sparse_metadata = rec == BADCLUS_RECORD || names.first().is_some_and(|(parent, _)| parent & MASK48 == EXTEND_RECORD);
+            let sparse_metadata = rec == BADCLUS_RECORD || names.peek().is_some_and(|(parent, _)| parent & MASK48 == EXTEND_RECORD);
             entry.size = if sparse_metadata { streams.data_alloc } else { streams.data_size };
             entry.alloc = streams.data_alloc;
         }
-        if names.is_empty() {
+        if names.peek().is_none() {
             self.nameless += 1;
             if entry.size != 0 || entry.alloc != 0 {
                 // In use, holding bytes, with no name: keep the bytes visible.
                 self.push(rec, NONE, &format!("#{rec}"), entry);
             }
-            self.names = names;
-            return Ok(());
+            return;
         }
-        for (i, (parent, range)) in names.iter().enumerate() {
+        for (i, (parent, utf16)) in names.enumerate() {
             self.name.clear();
-            let units = bytes[range.clone()].as_chunks::<2>().0.iter().map(|&u| u16::from_le_bytes(u));
+            let units = utf16.as_chunks::<2>().0.iter().map(|&u| u16::from_le_bytes(u));
             self.name.extend(char::decode_utf16(units).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)));
             let mut e = entry;
             if i > 0 {
@@ -289,7 +299,7 @@ impl Layout {
                 e.size = 0;
                 e.alloc = 0;
             }
-            let parent = u32::try_from(*parent).unwrap_or(NONE);
+            let parent = u32::try_from(parent & MASK48).unwrap_or(NONE);
             let name = std::mem::take(&mut self.name);
             let id = self.push(rec, parent, &name, e);
             self.name = name;
@@ -300,8 +310,6 @@ impl Layout {
                 self.dirs[rec as usize] = id;
             }
         }
-        self.names = names;
-        Ok(())
     }
 
     fn push(&mut self, rec: u32, parent_rec: u32, name: &str, entry: Entry) -> NodeId {

@@ -6,6 +6,8 @@
 // Without Windows only the tests and the walk's constants use it.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) mod layout;
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) mod mft;
 
 use std::path::Path;
 
@@ -27,6 +29,9 @@ pub(crate) fn volume_root(root: &Path) -> Option<char> {
 
 #[cfg(windows)]
 pub(crate) use volume::scan;
+
+#[cfg(windows)]
+pub(crate) use mft::scan as scan_mft;
 
 #[cfg(windows)]
 mod volume {
@@ -60,13 +65,13 @@ mod volume {
         filter: [u64; 2],
     }
 
-    fn unavailable(what: &str) -> ScanError {
+    pub(super) fn unavailable(what: &str) -> ScanError {
         let e = std::io::Error::last_os_error();
         ScanError::NtfsUnavailable(format!("{what}: {e}"))
     }
 
     /// Fixed or removable, and formatted NTFS.
-    fn local_ntfs(letter: char) -> Result<(), ScanError> {
+    pub(super) fn local_ntfs(letter: char) -> Result<(), ScanError> {
         let root = win::wide(&format!("{letter}:\\"));
         // SAFETY: NUL-terminated input, output buffer of the given length.
         let kind = unsafe { win::GetDriveTypeW(root.as_ptr()) };
@@ -100,7 +105,7 @@ mod volume {
 
     /// Bytes written, or the Win32 error. `ERROR_MORE_DATA` with bytes is a
     /// full buffer, not a failure.
-    fn ioctl<I>(volume: &Owned, code: u32, input: &I, out: &mut [u8]) -> Result<usize, u32> {
+    pub(super) fn ioctl<I>(volume: &Owned, code: u32, input: &I, out: &mut [u8]) -> Result<usize, u32> {
         let mut got = 0u32;
         // SAFETY: the input struct and the output buffer outlive the synchronous call.
         let ok = unsafe {
@@ -137,7 +142,8 @@ mod volume {
         mft.checked_div(record).map_or(0, |n| n.min(1 << 28) as usize)
     }
 
-    fn open(letter: char) -> Result<Owned, ScanError> {
+    /// `\\.\X:` for reading; `flags`: CreateFileW's flags and attributes.
+    pub(super) fn open(letter: char, flags: u32) -> Result<Owned, ScanError> {
         let device = win::wide(&format!(r"\\.\{letter}:"));
         // SAFETY: NUL-terminated path; the handle is owned and closed on drop.
         let handle = unsafe {
@@ -147,7 +153,7 @@ mod volume {
                 win::FILE_SHARE_READ | win::FILE_SHARE_WRITE,
                 std::ptr::null(),
                 win::OPEN_EXISTING,
-                0,
+                flags,
                 std::ptr::null_mut(),
             )
         };
@@ -193,7 +199,7 @@ mod volume {
 
     pub(crate) fn scan(root: &Path, letter: char, threads: usize, progress: &Progress) -> Result<(Tree, u64), ScanError> {
         local_ntfs(letter)?;
-        let first = open(letter)?;
+        let first = open(letter, 0)?;
         let records = records(&first) as u64;
         let kib = std::env::var("FATSHAME_NTFS_BUFFER_KIB").ok().and_then(|v| v.parse::<usize>().ok()).filter(|&k| (64..=65536).contains(&k));
         let buffer_len = kib.unwrap_or(BUFFER_KIB) << 10;
@@ -202,7 +208,7 @@ mod volume {
         let threads = if records < 4096 { 1 } else { threads.max(1) };
         let mut volumes = vec![first];
         for _ in 1..threads {
-            volumes.push(open(letter)?);
+            volumes.push(open(letter, 0)?);
         }
         let slice = records.div_ceil(threads as u64).max(1);
         let ranges: Vec<Option<(u64, u64)>> = if threads == 1 {
