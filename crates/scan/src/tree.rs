@@ -31,10 +31,8 @@ pub mod flags {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Node {
     pub parent: NodeId,
-    first_child: u32,
-    child_count: u32,
+    /// Start of the name in `Tree::names`; it ends where the next node's starts.
     name: u32,
-    name_len: u16,
     pub flags: u16,
     /// Logical bytes: the file's length, or the sum of a folder's subtree.
     pub size: u64,
@@ -69,6 +67,9 @@ pub struct Tree {
     names: String,
     /// Children of every folder, contiguous per folder; filled by `finish`.
     kids: Vec<NodeId>,
+    /// Where each node's children start in `kids`, one more entry than nodes:
+    /// node `i` owns `kids[start[i]..start[i + 1]]`.
+    start: Vec<u32>,
     /// The scanned path the root node stands for (`C:\`, `/home`).
     root_path: PathBuf,
     finished: bool,
@@ -102,13 +103,12 @@ impl Tree {
         self.nodes.push(Node {
             parent,
             name: start,
-            name_len: name.len() as u16,
             flags: entry.flags,
             size: entry.size,
             alloc: entry.alloc,
             files: u32::from(entry.flags & flags::DIR == 0),
+            dirs: 0,
             modified: entry.modified,
-            ..Default::default()
         });
         self.finished = false;
         id
@@ -130,27 +130,31 @@ impl Tree {
     pub fn finish(&mut self) {
         let n = self.nodes.len();
         // Children grouped per parent: a counting sort on the parent id.
+        // `start[p]` counts p's children, then holds where p's range ends,
+        // then, filled from the last node back, where it starts.
+        self.kids = Vec::new();
+        self.start = Vec::new();
         let mut start = vec![0u32; n + 1];
         for node in &self.nodes[1..] {
             if (node.parent as usize) < n {
-                start[node.parent as usize + 1] += 1;
+                start[node.parent as usize] += 1;
             }
         }
-        for i in 0..n {
-            start[i + 1] += start[i];
+        let mut total = 0;
+        for slot in &mut start[..n] {
+            total += *slot;
+            *slot = total;
         }
-        let mut kids = vec![NONE; start[n] as usize];
-        let mut fill = start.clone();
-        for (id, node) in self.nodes.iter().enumerate().skip(1) {
-            let p = node.parent as usize;
+        start[n] = total;
+        let mut kids = vec![NONE; total as usize];
+        for id in (1..n).rev() {
+            let p = self.nodes[id].parent as usize;
             if p < n {
-                kids[fill[p] as usize] = id as NodeId;
-                fill[p] += 1;
+                start[p] -= 1;
+                kids[start[p] as usize] = id as NodeId;
             }
         }
-        for (id, node) in self.nodes.iter_mut().enumerate() {
-            node.first_child = start[id];
-            node.child_count = start[id + 1] - start[id];
+        for node in self.nodes.iter_mut() {
             // A folder keeps its own bytes (an NTFS index takes clusters) and
             // gets its subtree's added below.
             if node.is_dir() {
@@ -158,28 +162,25 @@ impl Tree {
                 node.dirs = 0;
             }
         }
-        // Breadth-first order from the root, then sums in reverse: every
-        // child is summed before its parent. A node met twice is a cycle.
-        let mut order = Vec::with_capacity(n);
-        let mut seen = vec![false; n];
-        order.push(0 as NodeId);
-        seen[0] = true;
-        let mut i = 0;
-        while i < order.len() {
-            let id = order[i] as usize;
-            i += 1;
-            let range = start[id] as usize..start[id + 1] as usize;
-            for &kid in &kids[range] {
-                if !std::mem::replace(&mut seen[kid as usize], true) {
-                    order.push(kid);
-                }
-            }
-        }
-        for &id in order.iter().rev() {
-            let node = self.nodes[id as usize];
-            if node.parent == NONE || id == 0 {
+        // Depth-first from the root, a folder summed into its parent once
+        // all its children are: the stack is as deep as the tree, no
+        // per-node scratch. Every node sits under one parent only, so none
+        // is met twice; nodes on a parent cycle are not reached from the
+        // root and stay out of the sums.
+        let mut stack: Vec<(NodeId, u32)> = vec![(0, start[0])];
+        while let Some(top) = stack.last_mut() {
+            let id = top.0 as usize;
+            if top.1 < start[id + 1] {
+                let kid = kids[top.1 as usize];
+                top.1 += 1;
+                stack.push((kid, start[kid as usize]));
                 continue;
             }
+            stack.pop();
+            if id == 0 {
+                continue;
+            }
+            let node = self.nodes[id];
             let parent = &mut self.nodes[node.parent as usize];
             parent.size += node.size;
             parent.alloc += node.alloc;
@@ -196,6 +197,10 @@ impl Tree {
             });
         }
         self.kids = kids;
+        self.start = start;
+        // Growth slack of the build phase: up to half of each buffer.
+        self.nodes.shrink_to_fit();
+        self.names.shrink_to_fit();
         self.finished = true;
     }
 
@@ -220,8 +225,9 @@ impl Tree {
     }
 
     pub fn name(&self, id: NodeId) -> &str {
-        let node = &self.nodes[id as usize];
-        &self.names[node.name as usize..node.name as usize + node.name_len as usize]
+        let from = self.nodes[id as usize].name as usize;
+        let to = self.nodes.get(id as usize + 1).map_or(self.names.len(), |next| next.name as usize);
+        &self.names[from..to]
     }
 
     /// Children sorted by size on disk, biggest first. Empty before `finish`.
@@ -229,8 +235,7 @@ impl Tree {
         if !self.finished {
             return &[];
         }
-        let node = &self.nodes[id as usize];
-        &self.kids[node.first_child as usize..(node.first_child + node.child_count) as usize]
+        &self.kids[self.start[id as usize] as usize..self.start[id as usize + 1] as usize]
     }
 
     /// The full path of a node: the root path joined with every name below it.
@@ -267,13 +272,13 @@ impl Tree {
             stat.files += 1;
         }
         let mut stats: Vec<_> = map.into_values().collect();
-        stats.sort_unstable_by(|a, b| b.alloc.cmp(&a.alloc));
+        stats.sort_unstable_by_key(|s| std::cmp::Reverse(s.alloc));
         stats
     }
 
     /// Bytes this tree holds in memory, for the RAM budget.
     pub fn heap_bytes(&self) -> usize {
-        self.nodes.capacity() * size_of::<Node>() + self.names.capacity() + self.kids.capacity() * 4
+        self.nodes.capacity() * size_of::<Node>() + self.names.capacity() + (self.kids.capacity() + self.start.capacity()) * 4
     }
 }
 
@@ -327,6 +332,11 @@ mod tests {
         assert_eq!(t.path(big), PathBuf::from("/r/a/big.bin"));
         let exts = t.extensions();
         assert_eq!(exts[0].ext, "bin");
+    }
+
+    #[test]
+    fn a_node_takes_40_bytes() {
+        assert_eq!(size_of::<Node>(), 40);
     }
 
     #[test]

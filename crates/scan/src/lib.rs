@@ -7,8 +7,11 @@
 //! - `walk`: a directory walk, the fallback for FAT, exFAT, network shares,
 //!   a subfolder, no admin, and every other OS.
 
+mod ntfs;
 pub mod tree;
 mod walk;
+#[cfg(windows)]
+mod win;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -29,7 +32,8 @@ pub enum Engine {
 #[derive(Clone, Debug, Default)]
 pub struct ScanOptions {
     pub engine: Engine,
-    /// Worker threads for the walk; 0 picks from the CPU count.
+    /// Worker threads for the walk and readers for the NTFS engine; 0 picks
+    /// from the CPU count, never more than 8.
     pub threads: usize,
 }
 
@@ -81,12 +85,67 @@ impl std::error::Error for ScanError {}
 pub fn scan(root: &Path, options: &ScanOptions, progress: &Progress) -> Result<Scan, ScanError> {
     let clock = Instant::now();
     let (mut tree, engine, denied) = match options.engine {
-        Engine::Ntfs => return Err(ScanError::NtfsUnavailable("not built yet".into())),
-        Engine::Auto | Engine::Walk => {
+        Engine::Ntfs => {
+            let (tree, denied) = scan_ntfs(root, options, progress)?;
+            (tree, Engine::Ntfs, denied)
+        }
+        Engine::Auto => match scan_ntfs(root, options, progress) {
+            Ok((tree, denied)) => (tree, Engine::Ntfs, denied),
+            Err(ScanError::NtfsUnavailable(_)) => {
+                progress.files.store(0, Ordering::Relaxed);
+                progress.dirs.store(0, Ordering::Relaxed);
+                progress.bytes.store(0, Ordering::Relaxed);
+                let (tree, denied) = walk::scan(root, options, progress)?;
+                (tree, Engine::Walk, denied)
+            }
+            Err(e) => return Err(e),
+        },
+        Engine::Walk => {
             let (tree, denied) = walk::scan(root, options, progress)?;
             (tree, Engine::Walk, denied)
         }
     };
     tree.finish();
     Ok(Scan { tree, engine, elapsed: clock.elapsed(), denied })
+}
+
+fn scan_ntfs(root: &Path, options: &ScanOptions, progress: &Progress) -> Result<(Tree, u64), ScanError> {
+    let Some(letter) = ntfs::volume_root(root) else {
+        return Err(ScanError::NtfsUnavailable(format!("{} is not a volume root", root.display())));
+    };
+    #[cfg(windows)]
+    {
+        // The layout readers wait on the kernel more than on a CPU: 0 takes
+        // the cap, measured faster than the core count on a 4-core guest.
+        let readers = if options.threads == 0 { walk::MAX_THREADS } else { walk::threads(options.threads) };
+        ntfs::scan(root, letter, readers, progress)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (letter, options, progress);
+        Err(ScanError::NtfsUnavailable("the NTFS engine runs on Windows only".into()))
+    }
+}
+
+/// Worker threads a walk with `threads` asked would use: 0 picks the CPU
+/// count; never more than 8.
+pub fn walk_threads(threads: usize) -> usize {
+    walk::threads(threads)
+}
+
+/// This process's peak memory in bytes: the peak working set on Windows,
+/// the max RSS (`VmHWM`) on Linux, 0 elsewhere.
+pub fn peak_memory_bytes() -> u64 {
+    #[cfg(windows)]
+    return win::peak_working_set();
+    #[cfg(target_os = "linux")]
+    return std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| {
+            let line = s.lines().find(|l| l.starts_with("VmHWM:"))?;
+            line.split_whitespace().nth(1)?.parse::<u64>().ok()
+        })
+        .map_or(0, |kib| kib * 1024);
+    #[cfg(not(any(windows, target_os = "linux")))]
+    0
 }
