@@ -72,9 +72,28 @@ pub fn ext_of<'a>(name: &str, buf: &'a mut String) -> &'a str {
     buf.as_str()
 }
 
+/// What a node weighs on the map, in its legend and in its folder's colour:
+/// bytes on disk, or bytes when the file system reports no allocation at all.
+#[derive(Clone, Copy, Debug)]
+pub struct Weight {
+    alloc: bool,
+}
+
+impl Weight {
+    pub fn of(tree: &Tree) -> Weight {
+        Weight { alloc: tree.node(tree.root()).alloc > 0 }
+    }
+
+    pub fn get(self, tree: &Tree, id: NodeId) -> u64 {
+        let n = tree.node(id);
+        if self.alloc { n.alloc } else { n.size }
+    }
+}
+
 /// One category per node: a file's own, a folder's biggest by bytes on disk.
 /// Folders are summed in a depth-first walk, so memory stays in the depth.
 pub fn categorize(tree: &Tree) -> Vec<u8> {
+    let weight = Weight::of(tree);
     let mut cats = vec![Category::Other as u8; tree.len()];
     let mut buf = String::new();
     struct Frame {
@@ -103,11 +122,14 @@ pub fn categorize(tree: &Tree) -> Vec<u8> {
                     }
                 };
                 cats[kid as usize] = cat as u8;
-                top.acc[cat as usize] += node.alloc.max(node.size);
+                top.acc[cat as usize] += weight.get(tree, kid);
             }
             continue;
         }
-        let done = stack.pop().expect("stack is not empty");
+        let mut done = stack.pop().expect("stack is not empty");
+        // The folder's own bytes (NTFS index clusters) count as System.
+        let own = weight.get(tree, done.id).saturating_sub(done.acc.iter().sum());
+        done.acc[Category::System as usize] += own;
         let best = (0..Category::COUNT).max_by_key(|&i| done.acc[i]).unwrap_or(8);
         cats[done.id as usize] = best as u8;
         if let Some(parent) = stack.last_mut() {
@@ -119,16 +141,22 @@ pub fn categorize(tree: &Tree) -> Vec<u8> {
     cats
 }
 
-/// Bytes on disk per category under `root`.
+/// Per category under `root`, by `Weight`, folders' own bytes as System, so
+/// the legend adds up to the map.
 pub fn totals(tree: &Tree, cats: &[u8], root: NodeId) -> [u64; Category::COUNT] {
+    let weight = Weight::of(tree);
     let mut acc = [0u64; Category::COUNT];
     let mut stack = vec![root];
     while let Some(id) = stack.pop() {
         let node = tree.node(id);
         if node.is_dir() {
-            stack.extend_from_slice(tree.children(id));
+            let kids = tree.children(id);
+            stack.extend_from_slice(kids);
+            // The folder's own bytes, as `categorize` counts them.
+            let held: u64 = kids.iter().map(|&k| weight.get(tree, k)).sum();
+            acc[Category::System as usize] += weight.get(tree, id).saturating_sub(held);
         } else {
-            acc[cats[id as usize] as usize] += node.alloc.max(node.size);
+            acc[cats[id as usize] as usize] += weight.get(tree, id);
         }
     }
     acc
@@ -152,5 +180,46 @@ mod tests {
         assert_eq!(cats[c as usize], Category::Code as u8);
         assert_eq!(cats[d as usize], Category::Video as u8);
         assert_eq!(totals(&t, &cats, 0)[Category::Code as usize], 100);
+    }
+
+    /// A file with bytes but none on disk (sparse, cloud placeholder) next
+    /// to one with bytes on disk, on a file system that reports allocation.
+    fn sparse_video() -> (Tree, NodeId, NodeId) {
+        let mut t = Tree::new("/r");
+        let d = t.push(0, "d", Entry { flags: flags::DIR, ..Default::default() });
+        let _v = t.push(d, "big.mp4", Entry { size: 16 << 20, alloc: 0, ..Default::default() });
+        let c = t.push(d, "a.rs", Entry { size: 100, alloc: 4096, ..Default::default() });
+        t.finish();
+        (t, d, c)
+    }
+
+    #[test]
+    fn a_folder_own_bytes_count_in_the_legend() {
+        // An NTFS folder holds index clusters of its own.
+        let mut t = Tree::new("/r");
+        let d = t.push(0, "d", Entry { flags: flags::DIR, alloc: 8192, ..Default::default() });
+        let _f = t.push(d, "a.rs", Entry { size: 100, alloc: 4096, ..Default::default() });
+        t.finish();
+        assert_eq!(t.node(0).alloc, 12288);
+        let cats = categorize(&t);
+        let legend = totals(&t, &cats, 0);
+        assert_eq!(legend.iter().sum::<u64>(), 12288, "legend total differs from the map's");
+        assert_eq!(totals(&t, &cats, d).iter().sum::<u64>(), 12288, "zoomed legend differs");
+    }
+
+    #[test]
+    fn the_legend_weighs_like_the_map() {
+        let (t, _, _) = sparse_video();
+        let cats = categorize(&t);
+        let legend = totals(&t, &cats, 0);
+        assert_eq!(legend[Category::Video as usize], 0, "0 bytes on disk shown in the legend");
+        assert_eq!(legend.iter().sum::<u64>(), t.node(0).alloc, "legend total differs from the map's");
+    }
+
+    #[test]
+    fn a_folder_category_weighs_like_the_map() {
+        let (t, d, c) = sparse_video();
+        let cats = categorize(&t);
+        assert_eq!(cats[d as usize], cats[c as usize], "folder coloured by bytes it does not hold on disk");
     }
 }

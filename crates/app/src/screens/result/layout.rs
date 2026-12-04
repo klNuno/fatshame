@@ -4,6 +4,8 @@
 use egui::{Rect, pos2, vec2};
 use fatshame_scan::{NodeId, Tree};
 
+use crate::category::Weight;
+
 /// A tile smaller than this (in square points) is folded into its folder's
 /// "small items" tile.
 const MIN_AREA: f32 = 30.0;
@@ -36,22 +38,15 @@ pub struct Tile {
     pub cat: u8,
 }
 
-/// The weight a node takes: bytes on disk, or bytes when the file system
-/// reports no allocation.
-pub fn weight(tree: &Tree, id: NodeId, use_alloc: bool) -> u64 {
-    let n = tree.node(id);
-    if use_alloc { n.alloc } else { n.size }
-}
-
 pub fn layout(tree: &Tree, cats: &[u8], focus: NodeId, rect: Rect, out: &mut Vec<Tile>) {
     out.clear();
-    let use_alloc = tree.node(tree.root()).alloc > 0;
+    let weight = Weight::of(tree);
     let mut stack: Vec<(NodeId, Rect, u8)> = vec![(focus, rect, 0)];
     let mut areas: Vec<f32> = Vec::new();
     let mut rects: Vec<Rect> = Vec::new();
     let mut kept: Vec<NodeId> = Vec::new();
     while let Some((dir, r, depth)) = stack.pop() {
-        let total = weight(tree, dir, use_alloc);
+        let total = weight.get(tree, dir);
         if total == 0 || r.width() < 1.0 || r.height() < 1.0 {
             continue;
         }
@@ -61,7 +56,7 @@ pub fn layout(tree: &Tree, cats: &[u8], focus: NodeId, rect: Rect, out: &mut Vec
         let mut sum = 0u64;
         let kids = tree.children(dir);
         for &kid in kids {
-            let w = weight(tree, kid, use_alloc);
+            let w = weight.get(tree, kid);
             let a = (w as f64 * scale) as f32;
             if a < MIN_AREA {
                 break;

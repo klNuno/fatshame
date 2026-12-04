@@ -16,11 +16,14 @@ pub struct State {
     pub job: Job,
     /// The counters as shown: they ease toward the real ones.
     shown: [f64; 3],
+    /// Cancel was asked: the screen stays until the scan thread ends, so a
+    /// new scan never runs beside the old one.
+    stopping: bool,
 }
 
 impl State {
     pub fn new(job: Job) -> State {
-        State { job, shown: [0.0; 3] }
+        State { job, shown: [0.0; 3], stopping: false }
     }
 }
 
@@ -100,12 +103,17 @@ pub fn show(ui: &mut Ui, s: &mut State) -> Option<Action> {
     let bw = 120.0;
     let r = Rect::from_center_size(pos2(c.x, sy + 132.0), vec2(bw, 34.0));
     let mut child = ui.new_child(UiBuilder::new().max_rect(r).layout(egui::Layout::top_down(egui::Align::Center)));
-    let cancel = widgets::button(&mut child, ButtonKind::Ghost, t().cancel, Some(icons::close));
-    let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
-    if cancel.clicked() || esc {
-        s.job.cancel();
-        return Some(Action::Home);
+    if s.stopping {
+        child.disable();
     }
+    let label = if s.stopping { t().stopping } else { t().cancel };
+    let cancel = widgets::button(&mut child, ButtonKind::Ghost, label, Some(icons::close));
+    let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
+    if !s.stopping && (cancel.clicked() || esc) {
+        s.job.cancel();
+        s.stopping = true;
+    }
+    // The app moves on once the thread ended (`Outcome::Cancelled`).
     None
 }
 
@@ -121,4 +129,46 @@ pub fn failed(ui: &mut Ui, path: &Path, message: &str) -> Option<Action> {
         return Some(Action::Home);
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    use super::*;
+    use crate::job::Outcome;
+
+    #[test]
+    fn cancel_stays_on_screen_while_the_scan_thread_runs() {
+        let ctx = egui::Context::default();
+        crate::theme::fonts::install(&ctx);
+        let release = Arc::new(AtomicBool::new(false));
+        let r = release.clone();
+        let job = Job::spawn("/x".into(), ctx.clone(), move |_| {
+            while !r.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Outcome::Failed("scan cancelled".into())
+        });
+        let mut state = State::new(job);
+        let esc = egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            }],
+            ..Default::default()
+        };
+        let mut action = None;
+        let mut out = ctx.run_ui(esc, |ui| action = show(ui, &mut state));
+        out.textures_delta.clear();
+        assert!(state.job.progress.cancelled(), "Esc did not cancel");
+        let left = action.is_some();
+        release.store(true, Ordering::SeqCst);
+        assert!(!left, "left the scanning screen while its scan thread still runs");
+    }
 }

@@ -113,6 +113,10 @@ pub struct Batch {
     pub text: Vec<u8>,
     /// Slots read that held no valid FILE record (never used, torn, "BAAD").
     pub invalid: u64,
+    /// Record slots parsed, valid or not.
+    pub seen: u64,
+    /// In-use records whose fixups or attributes are broken.
+    pub damaged: Vec<u32>,
 }
 
 impl Batch {
@@ -127,8 +131,14 @@ impl Batch {
     pub fn parse(&mut self, first: u64, chunk: &mut [u8], record_size: usize) {
         for (i, record) in chunk.chunks_exact_mut(record_size).enumerate() {
             let Ok(rec) = u32::try_from(first + i as u64) else { break };
+            self.seen += 1;
+            // The header sits in the first sector, whole even when torn.
+            let in_use = matches!(&record[..4], b"FILE" | b"BAAD") && u16_at(record, 22).is_some_and(|f| f & RECORD_IN_USE != 0);
             if !fixup(record) || self.record(rec, record).is_none() {
                 self.invalid += 1;
+                if in_use {
+                    self.damaged.push(rec);
+                }
             }
         }
     }
@@ -254,15 +264,33 @@ pub struct Mft {
     /// Extension records and bases with an attribute list.
     deferred: Batch,
     pub invalid: u64,
+    /// Record slots that came back from the readers.
+    pub seen: u64,
+    damaged: Vec<u32>,
 }
 
 impl Mft {
     pub fn new(root: &Path, records: usize) -> Self {
-        Mft { layout: Layout::new(root, records), deferred: Batch::default(), invalid: 0 }
+        Mft { layout: Layout::new(root, records), deferred: Batch::default(), invalid: 0, seen: 0, damaged: Vec::new() }
+    }
+
+    /// `Err` unless every one of the `expected` valid records was read and
+    /// no in-use one is damaged: a partial MFT must not pass for a whole
+    /// scan.
+    pub fn check_read(&self, expected: u64) -> Result<(), String> {
+        if self.seen < expected {
+            return Err(format!("$MFT read {} of {expected} records", self.seen));
+        }
+        if let Some(first) = self.damaged.iter().min() {
+            return Err(format!("{} in-use $MFT records are damaged, the first is record {first}", self.damaged.len()));
+        }
+        Ok(())
     }
 
     pub fn add(&mut self, batch: &Batch) {
         self.invalid += batch.invalid;
+        self.seen += batch.seen;
+        self.damaged.extend_from_slice(&batch.damaged);
         for r in &batch.records {
             if r.base == r.rec && !r.has_list {
                 self.layout.record(r.rec, r.attrs, r.modified, r.streams, batch.names_of(r));
@@ -564,19 +592,28 @@ pub struct Chunk {
 }
 
 /// Cuts the used part of the MFT into reads of about `chunk` bytes, each a
-/// whole number of clusters and records.
-pub fn plan(extents: &[Extent], g: &Geometry, chunk: u64) -> Vec<Chunk> {
+/// whole number of clusters and records. `Err` when the extents do not
+/// map every valid record: a partial MFT must not pass for a whole scan.
+pub fn plan(extents: &[Extent], g: &Geometry, chunk: u64) -> Result<Vec<Chunk>, String> {
     let unit = g.unit();
     let mapped = extents.iter().map(|e| (e.vcn + e.len) * g.cluster).max().unwrap_or(0);
     let total = g.valid.div_ceil(unit).saturating_mul(unit).min(mapped / unit * unit);
+    let needed = g.valid.div_ceil(g.record_size) * g.record_size;
+    if total < needed {
+        return Err(format!("$MFT extents map {total} of its {needed} valid bytes"));
+    }
     let step = chunk.max(unit).div_ceil(unit) * unit;
-    (0..total)
+    let chunks: Vec<Chunk> = (0..total)
         .step_by(step as usize)
         .map(|start| {
             let end = (start + step).min(total);
             Chunk { first_record: start / g.record_size, len: (end - start) as usize, pieces: pieces(extents, g.cluster, start..end) }
         })
-        .collect()
+        .collect();
+    if let Some(chunk) = chunks.iter().find(|c| c.pieces.iter().any(|p| p.0.is_none())) {
+        return Err(format!("$MFT has a hole near record {}", chunk.first_record));
+    }
+    Ok(chunks)
 }
 
 #[cfg(windows)]
@@ -669,7 +706,7 @@ mod read {
         };
         let extents = mft_extents(&g, &mut read).map_err(ScanError::NtfsUnavailable)?;
         let kib = std::env::var("FATSHAME_MFT_CHUNK_KIB").ok().and_then(|v| v.parse::<usize>().ok()).filter(|&k| (64..=65536).contains(&k));
-        let chunks = plan(&extents, &g, (kib.unwrap_or(CHUNK_KIB) << 10) as u64);
+        let chunks = plan(&extents, &g, (kib.unwrap_or(CHUNK_KIB) << 10) as u64).map_err(ScanError::NtfsUnavailable)?;
         let longest = chunks.iter().map(|c| c.len).max().unwrap_or(0);
         let threads = threads.clamp(1, chunks.len().max(1));
         let mut volumes = vec![first];
@@ -732,6 +769,7 @@ mod read {
             parsed.and(read)
         });
         result?;
+        mft.check_read(g.records()).map_err(ScanError::NtfsUnavailable)?;
         Ok((mft.finish(), 0))
     }
 }
@@ -1010,13 +1048,13 @@ mod tests {
         let g = Geometry::parse(&volume).unwrap();
         assert_eq!((g.records(), g.mft_lcn), (50, 100));
         let extents = [Extent { vcn: 0, lcn: Some(100), len: 8 }, Extent { vcn: 8, lcn: Some(200), len: 8 }];
-        let chunks = plan(&extents, &g, 16384);
+        let chunks = plan(&extents, &g, 16384).unwrap();
         let at = |lcn: u64| Some(lcn * 4096);
         assert_eq!(chunks.iter().map(|c| (c.first_record, c.len)).collect::<Vec<_>>(), vec![(0, 16384), (16, 16384), (32, 16384), (48, 4096)]);
         assert_eq!(chunks[1].pieces, vec![(at(104), 16384)]);
         assert_eq!(chunks[3].pieces, vec![(at(204), 4096)]);
         // A read across two extents gathers both.
-        let chunks = plan(&extents, &g, 12288);
+        let chunks = plan(&extents, &g, 12288).unwrap();
         assert_eq!(chunks[2].pieces, vec![(at(106), 8192), (at(200), 4096)]);
         // A hole reads as zeros.
         assert_eq!(pieces(&[Extent { vcn: 2, lcn: Some(9), len: 1 }], 4096, 0..12288), vec![(None, 8192), (at(9), 4096)]);
@@ -1088,7 +1126,7 @@ mod tests {
         // second pass, once record 3 has mapped its cluster: the first
         // pass finds it unmapped and reads nothing.
         assert_eq!(reads, vec![10, 30, 10, 41]);
-        let chunks = plan(&extents, &g, 1 << 20);
+        let chunks = plan(&extents, &g, 1 << 20).unwrap();
         assert_eq!(chunks[0].pieces, vec![(Some(10 * 4096), 16384), (Some(40 * 4096), 16384), (Some(50 * 4096), 8192)]);
 
         // An extension record no extent reaches is an error, not a loop.
@@ -1096,5 +1134,56 @@ mod tests {
         let mut read = |offset: u64, len: usize| Ok(disk[offset as usize..offset as usize + len].to_vec());
         let e = mft_extents(&g, &mut read).unwrap_err();
         assert!(e.contains("record 200"), "{e}");
+    }
+
+    #[test]
+    fn an_mft_mapped_short_of_its_valid_length_is_an_error() {
+        // 8192 valid bytes announced, one 4096-byte cluster mapped.
+        let g = Geometry { sector: 512, cluster: 4096, record_size: 1024, valid: 8192, mft_lcn: 10 };
+        let e = plan(&[Extent { vcn: 0, lcn: Some(10), len: 1 }], &g, 1 << 20).unwrap_err();
+        assert!(e.contains("4096 of its 8192"), "{e}");
+        // A hole inside the valid range is as short.
+        let holed = [Extent { vcn: 0, lcn: Some(10), len: 1 }, Extent { vcn: 1, lcn: None, len: 1 }];
+        assert!(plan(&holed, &g, 1 << 20).unwrap_err().contains("hole"));
+        let whole = [Extent { vcn: 0, lcn: Some(10), len: 2 }];
+        assert_eq!(plan(&whole, &g, 1 << 20).unwrap().iter().map(|c| c.len).sum::<usize>(), 8192);
+        // Every planned record must come back from the readers.
+        let mut mft = Mft::new(Path::new("C:\\"), 8);
+        let mut chunk = vec![0u8; 4096];
+        let mut batch = Batch::default();
+        batch.parse(0, &mut chunk, 1024);
+        mft.add(&batch);
+        assert!(mft.check_read(g.records()).unwrap_err().contains("4 of 8"));
+        mft.add(&batch);
+        assert_eq!(mft.check_read(g.records()), Ok(()));
+    }
+
+    #[test]
+    fn a_damaged_in_use_record_fails_the_read_and_free_slots_do_not() {
+        let fine = record(1, 0, &[si(0), file_name(5, "a.txt", 1)]);
+        let mut torn_free = record(0, 0, &[si(0)]);
+        torn_free[1022] ^= 0xff;
+        let mut chunk = [fine.clone(), vec![0u8; RECORD], torn_free.clone(), fine.clone()].concat();
+        let mut batch = Batch::default();
+        batch.parse(0, &mut chunk, RECORD);
+        let mut mft = Mft::new(Path::new("C:\\"), 8);
+        mft.add(&batch);
+        assert_eq!(mft.check_read(4), Ok(()));
+
+        // In use, FILE, its second sector torn: the fixup fails.
+        let mut torn = fine.clone();
+        torn[1022] ^= 0xff;
+        // In use, fixups fine, an attribute running past the record.
+        let mut broken = record(1, 0, &[si(0), file_name(5, "b.txt", 1)]);
+        let at = 56 + si(0).len();
+        assert_eq!(u32_at(&broken, at), Some(ATTR_FILE_NAME));
+        broken[at + 16..at + 20].copy_from_slice(&0xffffu32.to_le_bytes());
+        let mut chunk = [fine, torn, broken, torn_free].concat();
+        let mut batch = Batch::default();
+        batch.parse(4, &mut chunk, RECORD);
+        let mut mft = Mft::new(Path::new("C:\\"), 8);
+        mft.add(&batch);
+        let e = mft.check_read(4).unwrap_err();
+        assert!(e.contains("2 in-use") && e.contains("record 5"), "{e}");
     }
 }

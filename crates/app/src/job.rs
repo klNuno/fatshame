@@ -2,8 +2,8 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
-use std::thread;
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use fatshame_scan::{scan, Engine, Entry, ExtStat, Progress, Scan, ScanOptions, Tree, flags};
@@ -20,64 +20,94 @@ pub struct Loaded {
 pub enum Outcome {
     Done(Box<Loaded>),
     Failed(String),
+    /// Cancelled, and its thread has ended.
+    Cancelled,
 }
 
 pub struct Job {
     pub path: PathBuf,
     pub progress: Arc<Progress>,
     pub started: Instant,
-    result: Arc<Mutex<Option<Outcome>>>,
+    /// The scan thread; taken once it ended.
+    thread: Option<JoinHandle<Outcome>>,
+}
+
+/// Wakes the UI when the scan thread ends, by return or by panic.
+struct Wake(egui::Context);
+
+impl Drop for Wake {
+    fn drop(&mut self) {
+        self.0.request_repaint();
+    }
 }
 
 impl Job {
     pub fn start(path: PathBuf, ctx: egui::Context) -> Job {
-        let progress = Arc::new(Progress::default());
-        let result = Arc::new(Mutex::new(None));
-        let (p, r, root) = (progress.clone(), result.clone(), path.clone());
-        thread::Builder::new()
-            .name("scan".into())
-            .spawn(move || {
-                let options = ScanOptions { engine: Engine::Auto, threads: 0 };
-                let outcome = match scan(&root, &options, &p) {
-                    Ok(scan) => Outcome::Done(Box::new(prepare(scan))),
-                    Err(e) => Outcome::Failed(e.to_string()),
-                };
-                if let Ok(mut slot) = r.lock() {
-                    *slot = Some(outcome);
-                }
-                ctx.request_repaint();
-            })
-            .expect("spawn the scan thread");
-        Job { path, progress, started: Instant::now(), result }
+        let root = path.clone();
+        Job::spawn(path, ctx, move |p| {
+            let options = ScanOptions { engine: Engine::Auto, threads: 0 };
+            match scan(&root, &options, p) {
+                Ok(scan) => Outcome::Done(Box::new(prepare(scan))),
+                Err(e) => Outcome::Failed(e.to_string()),
+            }
+        })
     }
 
     /// A synthetic tree of `nodes` nodes, built on the background thread like
     /// a scan: for memory and frame-time measurements without a big disk.
     pub fn demo(nodes: usize, ctx: egui::Context) -> Job {
-        let progress = Arc::new(Progress::default());
-        let result = Arc::new(Mutex::new(None));
-        let (p, r) = (progress.clone(), result.clone());
         let path = PathBuf::from("/demo");
         let root = path.clone();
-        thread::spawn(move || {
+        Job::spawn(path, ctx, move |p| {
             let clock = Instant::now();
-            let mut tree = demo_tree(root, nodes, &p);
+            let mut tree = demo_tree(root, nodes, p);
             tree.finish();
             let scan = Scan { tree, engine: Engine::Walk, elapsed: clock.elapsed(), denied: 0 };
-            if let Ok(mut slot) = r.lock() {
-                *slot = Some(Outcome::Done(Box::new(prepare(scan))));
-            }
-            ctx.request_repaint();
-        });
-        Job { path, progress, started: Instant::now(), result }
+            Outcome::Done(Box::new(prepare(scan)))
+        })
+    }
+
+    /// Runs `work` on the scan thread.
+    pub fn spawn(path: PathBuf, ctx: egui::Context, work: impl FnOnce(&Progress) -> Outcome + Send + 'static) -> Job {
+        let progress = Arc::new(Progress::default());
+        let p = progress.clone();
+        let thread = thread::Builder::new()
+            .name("scan".into())
+            .spawn(move || {
+                let _wake = Wake(ctx);
+                let outcome = work(&p);
+                if p.cancelled() { Outcome::Cancelled } else { outcome }
+            })
+            .expect("spawn the scan thread");
+        Job { path, progress, started: Instant::now(), thread: Some(thread) }
     }
 
     pub fn cancel(&self) {
         self.progress.cancel.store(true, Ordering::Relaxed);
     }
 
-    pub fn take(&self) -> Option<Outcome> {
-        self.result.lock().ok()?.take()
+    /// The outcome, once the scan thread has ended (returned or panicked).
+    pub fn take(&mut self) -> Option<Outcome> {
+        if !self.thread.as_ref()?.is_finished() {
+            return None;
+        }
+        let joined = self.thread.take()?.join();
+        // A cancel asked at any time before this wins over how it ended.
+        if self.progress.cancelled() {
+            return Some(Outcome::Cancelled);
+        }
+        let outcome = match joined {
+            Ok(outcome) => outcome,
+            Err(panic) => {
+                let why = panic
+                    .downcast_ref::<&str>()
+                    .map(|s| s.to_string())
+                    .or_else(|| panic.downcast_ref::<String>().cloned())
+                    .unwrap_or_default();
+                Outcome::Failed(format!("internal error: {why}"))
+            }
+        };
+        Some(outcome)
     }
 
     pub fn elapsed(&self) -> Duration {
@@ -135,4 +165,71 @@ fn demo_tree(root: PathBuf, nodes: usize, progress: &Progress) -> Tree {
         i += 1;
     }
     tree
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+
+    /// Polls `take` for up to 5 s.
+    fn wait(job: &mut Job) -> Option<Outcome> {
+        let until = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < until {
+            if let Some(outcome) = job.take() {
+                return Some(outcome);
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        None
+    }
+
+    #[test]
+    fn a_panicking_scan_ends_as_failed() {
+        let mut job = Job::spawn("/x".into(), egui::Context::default(), |_| panic!("boom"));
+        match wait(&mut job) {
+            Some(Outcome::Failed(message)) => assert!(message.contains("boom"), "{message}"),
+            Some(Outcome::Done(_)) => panic!("a panic ended as a result"),
+            Some(_) => panic!("a panic ended as something else"),
+            None => panic!("no outcome 5 s after the scan thread panicked"),
+        }
+    }
+
+    #[test]
+    fn a_cancel_that_lands_as_the_scan_fails_wins() {
+        let mut job = Job::spawn("/x".into(), egui::Context::default(), |_| Outcome::Failed("read failed".into()));
+        while !job.thread.as_ref().is_some_and(|t| t.is_finished()) {
+            thread::sleep(Duration::from_millis(1));
+        }
+        job.cancel();
+        match job.take() {
+            Some(Outcome::Cancelled) => {}
+            Some(Outcome::Failed(m)) => panic!("late cancel: Failed({m})"),
+            Some(Outcome::Done(_)) => panic!("late cancel: Done"),
+            None => panic!("no outcome"),
+        }
+    }
+
+    #[test]
+    fn a_cancelled_scan_reports_once_its_thread_ended() {
+        let ended = Arc::new(AtomicBool::new(false));
+        let e = ended.clone();
+        let mut job = Job::spawn("/x".into(), egui::Context::default(), move |p| {
+            while !p.cancelled() {
+                thread::sleep(Duration::from_millis(1));
+            }
+            // Unwinding after the cancel takes a while.
+            thread::sleep(Duration::from_millis(150));
+            e.store(true, Ordering::SeqCst);
+            Outcome::Failed("scan cancelled".into())
+        });
+        job.cancel();
+        let outcome = wait(&mut job);
+        assert!(ended.load(Ordering::SeqCst), "outcome before the thread ended");
+        assert!(outcome.is_some(), "no outcome");
+        assert!(
+            !matches!(outcome, Some(Outcome::Done(_)) | Some(Outcome::Failed(_))),
+            "a cancel must not end as a result or an error"
+        );
+    }
 }

@@ -83,11 +83,16 @@ impl App {
     /// One frame of the whole window.
     pub fn frame(&mut self, ui: &mut Ui) {
         // A finished scan moves to its result.
-        if let Screen::Scanning(state) = &self.screen
+        if let Screen::Scanning(state) = &mut self.screen
             && let Some(outcome) = state.job.take()
         {
             let path = state.job.path.clone();
             self.screen = match outcome {
+                Outcome::Cancelled => {
+                    self.drives = drives::list();
+                    self.home_born = ui.input(|i| i.time);
+                    Screen::Home
+                }
                 Outcome::Done(loaded) => {
                     let tree = &loaded.scan.tree;
                     eprintln!("loaded {} nodes, tree heap {} MB", tree.len(), tree.heap_bytes() >> 20);

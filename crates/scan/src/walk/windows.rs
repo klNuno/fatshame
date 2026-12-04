@@ -7,8 +7,9 @@
 //! the size rounded up to the cluster.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::{Job, Local, ROOT};
+use super::{list_end, Job, ListEnd, Local, ROOT};
 use crate::ntfs::layout::{
     filetime_to_unix, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SYSTEM,
 };
@@ -81,7 +82,8 @@ fn u64_at(b: &[u8], at: usize) -> u64 {
     u64::from_le_bytes(b[at..at + 8].try_into().unwrap())
 }
 
-pub fn read_dir(ctx: &Context, job: &Job, local: &mut Local, found: &mut Vec<Job>) {
+/// Stops between batches when `cancel` is set: the result is dropped anyway.
+pub fn read_dir(ctx: &Context, job: &Job, local: &mut Local, found: &mut Vec<Job>, cancel: &AtomicBool) {
     let mut path = Vec::with_capacity(job.path.len() + 1);
     path.extend_from_slice(&job.path);
     path.push(0);
@@ -109,19 +111,20 @@ pub fn read_dir(ctx: &Context, job: &Job, local: &mut Local, found: &mut Vec<Job
     let mut first = true;
     let mut name: Vec<u16> = Vec::new();
     loop {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
         let len = (scratch.len() * 8) as u32;
         // SAFETY: an 8-aligned buffer of `len` bytes, written by the call.
         let ok = unsafe { win::GetFileInformationByHandleEx(dir.0, win::FILE_ID_EXTD_DIRECTORY_INFO, scratch.as_mut_ptr().cast(), len) };
         if ok == 0 {
             // SAFETY: reads this thread's last error.
             let e = unsafe { win::GetLastError() };
-            if first && e != win::ERROR_NO_MORE_FILES && e != win::ERROR_FILE_NOT_FOUND {
-                if e == win::ERROR_ACCESS_DENIED {
-                    local.deny(job.node);
-                } else {
-                    // The class is not served here: the plain listing.
-                    read_dir_find(ctx, job, local, found);
-                }
+            match list_end(first, e, true) {
+                ListEnd::Done => {}
+                // The class is not served here: the plain listing.
+                ListEnd::FallBack => read_dir_find(ctx, job, local, found, cancel),
+                ListEnd::Unread => local.deny(job.node),
             }
             break;
         }
@@ -159,7 +162,7 @@ pub fn read_dir(ctx: &Context, job: &Job, local: &mut Local, found: &mut Vec<Job
     local.scratch = scratch;
 }
 
-fn read_dir_find(ctx: &Context, job: &Job, local: &mut Local, found: &mut Vec<Job>) {
+fn read_dir_find(ctx: &Context, job: &Job, local: &mut Local, found: &mut Vec<Job>, cancel: &AtomicBool) {
     let mut pattern = Vec::with_capacity(job.path.len() + 3);
     pattern.extend_from_slice(&job.path);
     if pattern.last() != Some(&(b'\\' as u16)) {
@@ -183,16 +186,22 @@ fn read_dir_find(ctx: &Context, job: &Job, local: &mut Local, found: &mut Vec<Jo
     if find == win::INVALID_HANDLE_VALUE {
         // SAFETY: reads this thread's last error.
         let e = unsafe { win::GetLastError() };
-        // A volume root lists no `.`: empty is not denied.
-        if e != win::ERROR_FILE_NOT_FOUND && e != win::ERROR_NO_MORE_FILES {
+        if list_end(true, e, false) != ListEnd::Done {
             local.deny(job.node);
         }
         return;
     }
     loop {
         entry(ctx, job, &data, local, found);
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
         // SAFETY: a live find handle and output struct.
         if unsafe { win::FindNextFileW(find, &mut data) } == 0 {
+            // SAFETY: reads this thread's last error.
+            if list_end(false, unsafe { win::GetLastError() }, false) != ListEnd::Done {
+                local.deny(job.node);
+            }
             break;
         }
     }

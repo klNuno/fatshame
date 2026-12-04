@@ -5,6 +5,7 @@
 //! sums every folder, counts its files and lays out each folder's children
 //! sorted by size on disk, biggest first. Readers only see finished trees.
 
+use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 
 pub type NodeId = u32;
@@ -65,6 +66,9 @@ pub struct Entry {
 pub struct Tree {
     nodes: Vec<Node>,
     names: String,
+    /// Names that are not valid Unicode, as the file system holds them,
+    /// sorted by node id; `names` keeps their lossy form for display.
+    raw: Vec<(NodeId, OsString)>,
     /// Children of every folder, contiguous per folder; filled by `finish`.
     kids: Vec<NodeId>,
     /// Where each node's children start in `kids`, one more entry than nodes:
@@ -112,6 +116,20 @@ impl Tree {
         });
         self.finished = false;
         id
+    }
+
+    /// Records the file system's own form of a name that is not valid
+    /// Unicode, for [`Tree::path`]; the node's name stays the lossy one.
+    pub fn set_raw_name(&mut self, id: NodeId, raw: OsString) {
+        match self.raw.binary_search_by_key(&id, |r| r.0) {
+            Ok(i) => self.raw[i].1 = raw,
+            Err(i) => self.raw.insert(i, (id, raw)),
+        }
+    }
+
+    /// The file system's own form of the name, when it is not valid Unicode.
+    pub fn raw_name(&self, id: NodeId) -> Option<&OsStr> {
+        self.raw.binary_search_by_key(&id, |r| r.0).ok().map(|i| self.raw[i].1.as_os_str())
     }
 
     pub fn set_parent(&mut self, id: NodeId, parent: NodeId) {
@@ -243,7 +261,7 @@ impl Tree {
         let mut parts = Vec::new();
         let mut at = id;
         while at != 0 && at != NONE {
-            parts.push(self.name(at));
+            parts.push(self.raw_name(at).unwrap_or_else(|| OsStr::new(self.name(at))));
             at = self.nodes[at as usize].parent;
         }
         let mut path = self.root_path.clone();
@@ -255,11 +273,30 @@ impl Tree {
     /// dot; "" for none), biggest first.
     pub fn extensions(&self) -> Vec<ExtStat> {
         let mut map: std::collections::HashMap<String, ExtStat> = std::collections::HashMap::new();
-        for id in 1..self.nodes.len() as NodeId {
-            let node = &self.nodes[id as usize];
-            if node.is_dir() || node.flags & flags::SYNTHETIC != 0 {
-                continue;
+        // Only what the root reaches, as the folder sums: not orphans or
+        // nodes on a parent cycle.
+        let mut folders = vec![0 as NodeId];
+        while let Some(folder) = folders.pop() {
+            for &id in self.children(folder) {
+                let node = &self.nodes[id as usize];
+                if node.is_dir() {
+                    folders.push(id);
+                    continue;
+                }
+                if node.flags & flags::SYNTHETIC != 0 {
+                    continue;
+                }
+                self.count_extension(&mut map, id);
             }
+        }
+        let mut stats: Vec<_> = map.into_values().collect();
+        stats.sort_unstable_by_key(|s| std::cmp::Reverse(s.alloc));
+        stats
+    }
+
+    fn count_extension(&self, map: &mut std::collections::HashMap<String, ExtStat>, id: NodeId) {
+        let node = &self.nodes[id as usize];
+        {
             let name = self.name(id);
             let ext = match name.rfind('.') {
                 Some(dot) if dot > 0 && dot + 1 < name.len() && name.len() - dot <= 16 => &name[dot + 1..],
@@ -271,9 +308,6 @@ impl Tree {
             stat.alloc += node.alloc;
             stat.files += 1;
         }
-        let mut stats: Vec<_> = map.into_values().collect();
-        stats.sort_unstable_by_key(|s| std::cmp::Reverse(s.alloc));
-        stats
     }
 
     /// Bytes this tree holds in memory, for the RAM budget.
@@ -299,6 +333,39 @@ fn truncate(s: &str, max: usize) -> &str {
         end -= 1;
     }
     &s[..end]
+}
+
+/// A UTF-16 name holding a lone surrogate as the platform's own string
+/// (WTF-8 bytes off Windows); `None` for a valid name.
+pub(crate) fn raw_utf16(units: &[u16]) -> Option<OsString> {
+    if char::decode_utf16(units.iter().copied()).all(|c| c.is_ok()) {
+        return None;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStringExt;
+        Some(OsString::from_wide(units))
+    }
+    #[cfg(not(windows))]
+    {
+        let mut bytes = Vec::with_capacity(units.len() * 3);
+        for c in char::decode_utf16(units.iter().copied()) {
+            match c {
+                Ok(c) => bytes.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes()),
+                Err(e) => {
+                    let s = e.unpaired_surrogate();
+                    bytes.extend_from_slice(&[0xe0 | (s >> 12) as u8, 0x80 | ((s >> 6) & 0x3f) as u8, 0x80 | (s & 0x3f) as u8]);
+                }
+            }
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            Some(OsString::from_vec(bytes))
+        }
+        #[cfg(not(unix))]
+        Some(OsString::from(String::from_utf8_lossy(&bytes).into_owned()))
+    }
 }
 
 #[cfg(test)]
@@ -349,5 +416,20 @@ mod tests {
         t.finish();
         assert_eq!(t.node(0).size, 0);
         assert_eq!(t.node(lost).size, 1);
+    }
+
+    #[test]
+    fn extensions_count_only_what_the_root_reaches() {
+        let mut t = Tree::new("/r");
+        t.push(0, "kept.txt", file(5));
+        let a = t.push(NONE, "a", dir());
+        let b = t.push(a, "b", dir());
+        t.set_parent(a, b);
+        t.push(b, "cycle.txt", file(7));
+        t.push(NONE, "lost.txt", file(11));
+        t.finish();
+        let stats = t.extensions();
+        assert_eq!(stats.len(), 1);
+        assert_eq!((stats[0].ext.as_str(), stats[0].files, stats[0].size), ("txt", 1, 5));
     }
 }

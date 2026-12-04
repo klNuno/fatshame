@@ -12,10 +12,10 @@ Whole-drive scan, same machine (8-core desktop, NVMe SSD), alternated runs, wall
 
 | Drive | Files and folders | fatshame | WizTree 4.34 |
 | --- | --- | --- | --- |
-| System drive, 694 GB used | 3.2 M | **1.6 to 1.9 s** | 4.5 to 4.7 s |
-| Data drive, 1.99 TB used | 5.5 M | **2.9 s** | 6.5 to 7.3 s |
+| System drive, 694 GB used | 3.2 M | **1.6 to 1.7 s** | 4.0 to 4.3 s |
+| Data drive, 1.87 TB used | 4.4 M | **2.7 s** | 5.3 to 5.4 s |
 
-Peak memory of the command-line scanner: 267 MB on the system drive, 420 MB on the data drive. File and folder counts match WizTree's within a dozen, bytes on disk within 0.1 %.
+Peak memory of the command-line scanner: 267 MB on the system drive, 354 MB on the data drive. File counts match WizTree's within a handful, bytes on disk within 0.1 %.
 
 ## Use
 

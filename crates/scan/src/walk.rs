@@ -12,10 +12,12 @@ mod windows;
 #[cfg(windows)]
 use windows as os;
 
+use std::ffi::{OsStr, OsString};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
 
+use crate::tree::raw_utf16;
 use crate::{flags, Entry, Progress, ScanError, ScanOptions, Tree};
 
 /// Workers never exceed this.
@@ -47,6 +49,8 @@ pub(crate) struct Local {
     me: u64,
     nodes: Vec<LocalNode>,
     names: String,
+    /// Names that are not valid Unicode, as listed.
+    raw: Vec<(Ref, OsString)>,
     denied: Vec<Ref>,
     /// (file id, node) of every file with bytes, when the listing gives
     /// ids (Windows): `merge` keeps the bytes of one name per id.
@@ -65,6 +69,7 @@ impl Local {
             me: me as u64,
             nodes: Vec::new(),
             names: String::new(),
+            raw: Vec::new(),
             denied: Vec::new(),
             ids: Vec::new(),
             #[cfg(windows)]
@@ -96,15 +101,70 @@ impl Local {
         self.push_named(parent, start, entry)
     }
 
+    /// A name as listed: the lossy form shown, the listed one kept for
+    /// the path when it is not valid Unicode.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub fn push_os(&mut self, parent: Ref, name: &OsStr, entry: Entry) -> Ref {
+        match name.to_str() {
+            Some(name) => self.push(parent, name, entry),
+            None => {
+                let node = self.push(parent, &name.to_string_lossy(), entry);
+                self.raw.push((node, name.to_owned()));
+                node
+            }
+        }
+    }
+
     #[cfg_attr(not(windows), allow(dead_code))]
     pub fn push_utf16(&mut self, parent: Ref, name: &[u16], entry: Entry) -> Ref {
         let start = self.names.len();
-        self.names.extend(char::decode_utf16(name.iter().copied()).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)));
-        self.push_named(parent, start, entry)
+        let mut lossy = false;
+        self.names.extend(char::decode_utf16(name.iter().copied()).map(|c| {
+            c.unwrap_or_else(|_| {
+                lossy = true;
+                char::REPLACEMENT_CHARACTER
+            })
+        }));
+        let node = self.push_named(parent, start, entry);
+        if let Some(raw) = lossy.then(|| raw_utf16(name)).flatten() {
+            self.raw.push((node, raw));
+        }
+        node
     }
 
+    /// Flags a folder not read, or read only in part; counted once.
     pub fn deny(&mut self, node: Ref) {
-        self.denied.push(node);
+        if self.denied.last() != Some(&node) {
+            self.denied.push(node);
+        }
+    }
+}
+
+/// What a folder listing call that failed with Win32 `error` means.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ListEnd {
+    /// The listing is complete.
+    Done,
+    /// The first call is not served: list the folder another way.
+    FallBack,
+    /// The folder is unread or partial: flagged denied.
+    Unread,
+}
+
+/// `first`: no entry came yet. `can_fall_back`: another listing call is left.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn list_end(first: bool, error: u32, can_fall_back: bool) -> ListEnd {
+    const ERROR_FILE_NOT_FOUND: u32 = 2;
+    const ERROR_ACCESS_DENIED: u32 = 5;
+    const ERROR_NO_MORE_FILES: u32 = 18;
+    match error {
+        ERROR_NO_MORE_FILES => ListEnd::Done,
+        // A volume root lists no `.`: empty is not denied.
+        ERROR_FILE_NOT_FOUND if first => ListEnd::Done,
+        ERROR_ACCESS_DENIED if first => ListEnd::Unread,
+        _ if first && can_fall_back => ListEnd::FallBack,
+        _ => ListEnd::Unread,
     }
 }
 
@@ -172,7 +232,7 @@ fn worker(me: usize, shared: &Shared, ctx: &os::Context, progress: &Progress) ->
             shared.wake_all();
             break;
         }
-        os::read_dir(ctx, &job, &mut local, &mut found);
+        os::read_dir(ctx, &job, &mut local, &mut found, &progress.cancel);
         let n = found.len();
         stack.append(&mut found);
         shared.pending.fetch_add(n, Ordering::AcqRel);
@@ -251,6 +311,9 @@ fn merge(root: &Path, root_entry: Entry, locals: Vec<Local>) -> (Tree, u64) {
         for node in &local.nodes {
             let name = &local.names[node.name as usize..(node.name + node.name_len) as usize];
             tree.push(global(node.parent), name, node.entry);
+        }
+        for (node, raw) in local.raw {
+            tree.set_raw_name(global(node), raw);
         }
     }
     for &id in &denied {
@@ -437,5 +500,53 @@ mod tests {
             let forced = ScanOptions { engine, threads: 0 };
             assert!(matches!(scan(&dir.0, &forced, &Progress::default()), Err(ScanError::NtfsUnavailable(_))));
         }
+    }
+
+    #[test]
+    fn a_listing_cut_short_leaves_its_folder_denied() {
+        const NOT_FOUND: u32 = 2;
+        const DENIED: u32 = 5;
+        const NO_MORE: u32 = 18;
+        const DEVICE: u32 = 1117;
+        assert_eq!(list_end(true, NO_MORE, true), ListEnd::Done);
+        assert_eq!(list_end(true, NOT_FOUND, false), ListEnd::Done);
+        assert_eq!(list_end(true, DENIED, true), ListEnd::Unread);
+        assert_eq!(list_end(true, DEVICE, true), ListEnd::FallBack);
+        assert_eq!(list_end(true, DEVICE, false), ListEnd::Unread);
+        // After the first batch, only the end of the list is complete.
+        assert_eq!(list_end(false, NO_MORE, true), ListEnd::Done);
+        assert_eq!(list_end(false, DEVICE, true), ListEnd::Unread);
+        assert_eq!(list_end(false, NOT_FOUND, false), ListEnd::Unread);
+        assert_eq!(list_end(false, DENIED, false), ListEnd::Unread);
+
+        let mut local = Local::new(0);
+        local.deny(3);
+        local.deny(3);
+        assert_eq!(local.denied, vec![3]);
+    }
+
+    #[test]
+    fn names_that_are_not_unicode_keep_a_path_that_opens() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        let dir = TempDir::new("raw");
+        let bad = OsStr::from_bytes(b"bad\xff name");
+        std::fs::create_dir(dir.0.join(bad)).unwrap();
+        std::fs::write(dir.0.join(bad).join("in.txt"), b"abc").unwrap();
+        let result = walk(&dir.0, 2);
+        let t = &result.tree;
+        let folder = find(t, 0, "bad\u{fffd} name");
+        assert_eq!(t.path(folder), dir.0.join(bad));
+        assert_eq!(std::fs::read(t.path(find(t, folder, "in.txt"))).unwrap(), b"abc");
+
+        // A UTF-16 listing (Windows) with a lone surrogate, as merged.
+        let mut local = Local::new(0);
+        let units = [u16::from(b'a'), 0xd800, u16::from(b'b')];
+        local.push_utf16(ROOT, &units, Entry::default());
+        local.push_utf16(ROOT, &[u16::from(b'o'), u16::from(b'k')], Entry::default());
+        let (t, _) = merge(Path::new("/v"), Entry::default(), vec![local]);
+        assert_eq!(t.name(1), "a\u{fffd}b");
+        assert_eq!(t.path(1).as_os_str().as_bytes(), b"/v/a\xed\xa0\x80b");
+        assert_eq!(t.path(2), Path::new("/v/ok"));
     }
 }

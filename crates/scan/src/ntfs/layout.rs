@@ -21,6 +21,7 @@
 use std::ops::Range;
 use std::path::Path;
 
+use crate::tree::raw_utf16;
 use crate::{flags, Entry, NodeId, Tree, NONE};
 
 /// File reference numbers keep the record in their low 48 bits.
@@ -256,7 +257,8 @@ impl Layout {
         let is_dir = attrs & FILE_ATTRIBUTE_DIRECTORY != 0;
         if rec == ROOT_RECORD {
             let root = self.tree.node_mut(0);
-            root.alloc = streams.index_alloc;
+            root.size = streams.data_size;
+            root.alloc = streams.index_alloc + streams.data_alloc;
             root.modified = modified;
             return;
         }
@@ -273,7 +275,9 @@ impl Layout {
         }
         if is_dir {
             entry.flags |= flags::DIR;
-            entry.alloc = streams.index_alloc;
+            // A folder's own bytes: its index and any named stream on it.
+            entry.size = streams.data_size;
+            entry.alloc = streams.index_alloc + streams.data_alloc;
         } else {
             // NTFS's own sparse files report their clusters, not their length.
             let sparse_metadata = rec == BADCLUS_RECORD || names.peek().is_some_and(|(parent, _)| parent & MASK48 == EXTEND_RECORD);
@@ -291,7 +295,13 @@ impl Layout {
         for (i, (parent, utf16)) in names.enumerate() {
             self.name.clear();
             let units = utf16.as_chunks::<2>().0.iter().map(|&u| u16::from_le_bytes(u));
-            self.name.extend(char::decode_utf16(units).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)));
+            let mut lossy = false;
+            self.name.extend(char::decode_utf16(units).map(|c| {
+                c.unwrap_or_else(|_| {
+                    lossy = true;
+                    char::REPLACEMENT_CHARACTER
+                })
+            }));
             let mut e = entry;
             if i > 0 {
                 // Hard links: the first name holds the bytes.
@@ -303,6 +313,12 @@ impl Layout {
             let name = std::mem::take(&mut self.name);
             let id = self.push(rec, parent, &name, e);
             self.name = name;
+            if lossy {
+                let units: Vec<u16> = utf16.as_chunks::<2>().0.iter().map(|&u| u16::from_le_bytes(u)).collect();
+                if let Some(raw) = raw_utf16(&units) {
+                    self.tree.set_raw_name(id, raw);
+                }
+            }
             if is_dir && i == 0 {
                 if self.dirs.len() <= rec as usize {
                     self.dirs.resize(rec as usize + 1, NONE);
@@ -638,5 +654,63 @@ pub(crate) mod tests {
         assert_eq!(filetime_to_unix(116_444_736_000_000_000), 0);
         assert_eq!(filetime_to_unix(116_444_736_000_000_000 + 10_000_000), 1);
         assert_eq!(filetime_to_unix(u64::MAX), u32::MAX);
+    }
+
+    #[test]
+    fn named_streams_on_folders_count_with_their_index() {
+        let mut layout = Layout::new(Path::new("C:\\"), 0);
+        let utf16 = |s: &str| s.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
+        let root = Streams { data_size: 100, data_alloc: 4096, index_alloc: 8192 };
+        layout.record(ROOT_RECORD, FILE_ATTRIBUTE_DIRECTORY, 0, root, std::iter::empty());
+        let docs = Streams { data_size: 26, data_alloc: 0, index_alloc: 4096 };
+        let name = utf16("Docs");
+        layout.record(40, FILE_ATTRIBUTE_DIRECTORY, 0, docs, std::iter::once((u64::from(ROOT_RECORD), &name[..])));
+        let mut t = layout.finish();
+        t.finish();
+        let docs = t.children(0)[0];
+        assert_eq!((t.node(docs).size, t.node(docs).alloc), (26, 4096));
+        assert_eq!((t.node(0).size, t.node(0).alloc), (126, 8192 + 4096 + 4096));
+        assert_eq!(layout_streams_test_folder(), (26, 4096 + 512));
+    }
+
+    /// A folder entry from the FSCTL: the stream sums reach `record`.
+    fn layout_streams_test_folder() -> (u64, u64) {
+        let folder = File {
+            frn: 40,
+            attrs: FILE_ATTRIBUTE_DIRECTORY,
+            names: vec![Name { parent: u64::from(ROOT_RECORD), flags: NAME_PRIMARY, name: "Docs" }],
+            streams: vec![
+                Stream { kind: ATTR_INDEX_ALLOCATION, flags: 0, alloc: 4096, eof: 4096, name: "$I30" },
+                Stream { kind: ATTR_DATA, flags: 0, alloc: 512, eof: 26, name: "Zone.Identifier" },
+            ],
+            write_time: None,
+        };
+        let mut layout = Layout::new(Path::new("C:\\"), 0);
+        layout.feed(&buffer(&[folder])).unwrap();
+        let mut t = layout.finish();
+        t.finish();
+        let docs = t.children(0)[0];
+        (t.node(docs).size, t.node(docs).alloc)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_lone_surrogate_name_keeps_its_units_in_the_path() {
+        use std::os::unix::ffi::OsStrExt;
+        let mut layout = Layout::new(Path::new("/v"), 0);
+        layout.record(ROOT_RECORD, FILE_ATTRIBUTE_DIRECTORY, 0, Streams::default(), std::iter::empty());
+        let bytes: Vec<u8> = [u16::from(b'x'), 0xdc00].iter().flat_map(|u| u.to_le_bytes()).collect();
+        let fine: Vec<u8> = "y".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let data = Streams { data_size: 1, data_alloc: 4096, index_alloc: 0 };
+        layout.record(40, 0, 0, data, std::iter::once((u64::from(ROOT_RECORD), &bytes[..])));
+        layout.record(41, 0, 0, data, std::iter::once((u64::from(ROOT_RECORD), &fine[..])));
+        let mut t = layout.finish();
+        t.finish();
+        let kids = t.children(0);
+        let x = *kids.iter().find(|&&k| t.name(k) == "x\u{fffd}").unwrap();
+        let y = *kids.iter().find(|&&k| t.name(k) == "y").unwrap();
+        // WTF-8 off Windows; on Windows the same units through `from_wide`.
+        assert_eq!(t.path(x).as_os_str().as_bytes(), b"/v/x\xed\xb0\x80");
+        assert_eq!(t.path(y), Path::new("/v/y"));
     }
 }

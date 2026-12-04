@@ -9,7 +9,6 @@ pub type BOOL = i32;
 
 pub const INVALID_HANDLE_VALUE: HANDLE = -1isize as HANDLE;
 
-pub const ERROR_FILE_NOT_FOUND: u32 = 2;
 pub const ERROR_NO_MORE_FILES: u32 = 18;
 pub const ERROR_HANDLE_EOF: u32 = 38;
 pub const ERROR_MORE_DATA: u32 = 234;
@@ -22,7 +21,6 @@ pub const FILE_FLAG_NO_BUFFERING: u32 = 0x2000_0000;
 pub const FILE_SHARE_DELETE: u32 = 4;
 pub const FILE_LIST_DIRECTORY: u32 = 1;
 pub const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-pub const ERROR_ACCESS_DENIED: u32 = 5;
 /// FILE_INFO_BY_HANDLE_CLASS::FileIdExtdDirectoryInfo.
 pub const FILE_ID_EXTD_DIRECTORY_INFO: i32 = 19;
 

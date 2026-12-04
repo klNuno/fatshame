@@ -5,6 +5,7 @@
 use std::collections::HashSet;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use super::{Job, Local, ROOT};
@@ -35,13 +36,22 @@ pub fn open(root: &Path) -> Result<(Context, Job, Entry), ScanError> {
     Ok((ctx, Job { path: root.to_path_buf(), node: ROOT, dev: meta.dev() }, entry))
 }
 
-pub fn read_dir(ctx: &Context, job: &Job, local: &mut Local, found: &mut Vec<Job>) {
+/// Stops at once when `cancel` is set: the scan's result is dropped anyway,
+/// and a slow share stats each entry over the network.
+pub fn read_dir(ctx: &Context, job: &Job, local: &mut Local, found: &mut Vec<Job>, cancel: &AtomicBool) {
     let Ok(read) = std::fs::read_dir(&job.path) else {
         local.deny(job.node);
         return;
     };
     for item in read {
-        let Ok(item) = item else { continue };
+        if cancel.load(Ordering::Relaxed) {
+            return;
+        }
+        let Ok(item) = item else {
+            // A listing that fails part way: the folder is partial.
+            local.deny(job.node);
+            break;
+        };
         // lstat relative to the open folder: links are not followed.
         let Ok(meta) = item.metadata() else { continue };
         let os_name = item.file_name();
@@ -56,10 +66,10 @@ pub fn read_dir(ctx: &Context, job: &Job, local: &mut Local, found: &mut Vec<Job
             if meta.dev() != job.dev {
                 // A mount point: another file system, listed and not entered.
                 entry.flags |= flags::REPARSE;
-                local.push(job.node, &name, entry);
+                local.push_os(job.node, &os_name, entry);
                 continue;
             }
-            let node = local.push(job.node, &name, entry);
+            let node = local.push_os(job.node, &os_name, entry);
             found.push(Job { path: job.path.join(&os_name), node, dev: job.dev });
             continue;
         }
@@ -72,6 +82,6 @@ pub fn read_dir(ctx: &Context, job: &Job, local: &mut Local, found: &mut Vec<Job
             entry.size = 0;
             entry.alloc = 0;
         }
-        local.push(job.node, &name, entry);
+        local.push_os(job.node, &os_name, entry);
     }
 }
