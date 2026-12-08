@@ -1622,9 +1622,10 @@ impl EguiSoftwareRender {
         if input_mesh.vertices.is_empty() || input_mesh.indices.is_empty() {
             return None;
         }
+        // On whole pixels, as the cached path and GPU scissors do.
         let clip = egui::Rect {
-            min: clip_rect.min * pixels_per_point,
-            max: clip_rect.max * pixels_per_point,
+            min: (clip_rect.min * pixels_per_point).round(),
+            max: (clip_rect.max * pixels_per_point).round(),
         };
         let mut mesh_min = egui::Vec2::splat(f32::MAX);
         let mut mesh_max = egui::Vec2::splat(-f32::MAX);
@@ -1748,9 +1749,13 @@ impl EguiSoftwareRender {
                         return CacheUpdate::None;
                     }
 
+                    // On whole pixels, as GPU scissors are: a cut meant for
+                    // pixel 228 lands on 228.00002 after the scale, and both
+                    // clip rects meeting there would paint that row. The
+                    // direct path rounds the same way.
                     let clip_rect = egui::Rect {
-                        min: clip_rect.min * pixels_per_point,
-                        max: clip_rect.max * pixels_per_point,
+                        min: (clip_rect.min * pixels_per_point).round(),
+                        max: (clip_rect.max * pixels_per_point).round(),
                     };
 
                     let mut mesh_min = egui::Vec2::splat(f32::MAX);
@@ -1777,6 +1782,11 @@ impl EguiSoftwareRender {
                         hasher.hash_wrap(clip_rect.min.y.to_bits());
                         hasher.hash_wrap(clip_rect.max.x.to_bits());
                         hasher.hash_wrap(clip_rect.max.y.to_bits());
+                        // Where the crop sits: the same mesh under two clip
+                        // rects of one size (a mesh cut in bands) gives two
+                        // images, not one.
+                        hasher.hash_wrap(cropped_min.x.to_bits());
+                        hasher.hash_wrap(cropped_min.y.to_bits());
                         hasher.hash_wrap(match px_mesh.texture_id {
                             egui::TextureId::Managed(id) => id as u32,
                             egui::TextureId::User(id) => id as u32 + 9358476,

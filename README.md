@@ -2,7 +2,7 @@
 
 See what fills your disk. Fast, free and open source.
 
-fatshame scans a whole drive in a couple of seconds and shows where the space went: every folder as a bubble holding its content, sized by what it takes on disk, with the biggest items listed beside it and file types in a second tab. No freemium tier, no nag screen.
+fatshame scans a whole drive in a couple of seconds and shows where the space went: every folder as a bubble holding its content, sized by what it takes on disk, with the whole tree to browse beside it and file types in a second tab. No freemium tier, no nag screen.
 
 ## Speed
 
@@ -21,7 +21,8 @@ Peak memory of the command-line scanner: 267 MB on the system drive, 354 MB on t
 
 Download `fatshame.exe`, run it, click a drive. Right-click it and choose "Run as administrator" for the fast scan; without admin rights it still works, with the folder walk.
 
-- Click a folder bubble to zoom in, Backspace or the back mouse button to go back up.
+- Click a folder bubble to zoom in, Backspace or the back mouse button to go back up. A folder that holds little besides one subfolder shows as one bubble with both names.
+- The explorer beside the map follows it: it opens down to the folder in view, a click on a folder zooms there, the arrow opens or closes it without zooming.
 - Right-click a bubble or a row to open it in Explorer or copy its path.
 - The interface follows your system language (English and French).
 

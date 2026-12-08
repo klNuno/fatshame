@@ -166,7 +166,30 @@ pub fn sky(p: &Painter, rect: Rect) {
     glow(&mut mesh, rect.min + vec2(0.22 * w, 0.02 * h), 0.55 * w, 0.55 * h, 0.2, alpha(P.glow_a, 0.42));
     glow(&mut mesh, rect.min + vec2(0.92 * w, 0.98 * h), 0.5 * w, 0.5 * h, -0.3, alpha(P.glow_b, 0.36));
     glow(&mut mesh, rect.min + vec2(0.62 * w, 0.35 * h), 0.3 * w, 0.25 * h, 0.0, alpha(P.glow_a, 0.12));
-    p.add(Shape::mesh(mesh));
+    add_banded(p, rect, std::sync::Arc::new(mesh));
+}
+
+/// Adds `mesh` (lying within `bounds`) cut in horizontal bands, each with a
+/// clip rect of its own. egui merges shapes sharing a clip rect into one
+/// primitive, and the rasterizer draws a primitive on one thread and redraws
+/// all of it when any part changes: apart, the bands draw in parallel and
+/// the shapes around them redraw alone.
+pub fn add_banded(p: &Painter, bounds: Rect, mesh: std::sync::Arc<Mesh>) {
+    const BAND: f32 = 160.0;
+    let area = bounds.intersect(p.clip_rect());
+    if !area.is_positive() {
+        return;
+    }
+    let n = (area.height() / BAND).ceil().max(1.0) as usize;
+    // Cuts on whole pixels, or the rows on a cut are drawn twice.
+    let ppp = p.pixels_per_point();
+    let cut = |k: usize| {
+        let y = area.min.y + area.height() * k as f32 / n as f32;
+        if k == 0 || k == n { y } else { (y * ppp).round() / ppp }
+    };
+    for k in 0..n {
+        p.with_clip_rect(Rect::from_x_y_ranges(area.x_range(), cut(k)..=cut(k + 1))).add(Shape::Mesh(mesh.clone()));
+    }
 }
 
 /// The outline of a rounded rect, clockwise from the top left corner's start.
@@ -313,4 +336,62 @@ pub fn logo(p: &Painter, at: Pos2, size: f32) {
         bubble(&mut mesh, at + o * u, r * u, Look { color, shell: 0.0, presence: 1.0 });
     }
     p.add(Shape::mesh(mesh));
+}
+
+#[cfg(test)]
+mod band_tests {
+    use super::*;
+    use egui::{RawInput, Ui, ViewportId, ViewportInfo};
+    use egui_software_backend::{BufferMutRef, ColorFieldOrder, EguiSoftwareRender};
+
+    /// Draws `paint` at scale `ppp`, cached or not; returns the pixels.
+    fn draw(ppp: f32, caching: bool, (w, h): (f32, f32), paint: impl FnMut(&mut Ui)) -> (Vec<[u8; 4]>, usize) {
+        let ctx = egui::Context::default();
+        let mut raw = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(w, h))), ..Default::default() };
+        raw.viewports.insert(ViewportId::ROOT, ViewportInfo { native_pixels_per_point: Some(ppp), ..Default::default() });
+        let out = ctx.run_ui(raw, paint);
+        let prims = ctx.tessellate(out.shapes, out.pixels_per_point);
+        let (pw, ph) = ((w * ppp).round() as usize, (h * ppp).round() as usize);
+        let mut pixels = vec![[0u8; 4]; pw * ph];
+        let mut render = EguiSoftwareRender::new(ColorFieldOrder::Rgba).with_caching(caching);
+        render.render(&mut BufferMutRef::new(&mut pixels, pw, ph), &prims, &out.textures_delta, out.pixels_per_point);
+        (pixels, pw)
+    }
+
+    /// A translucent flat cut in bands at a scale where cuts fall between
+    /// pixels: no row may be painted twice, cached or not.
+    #[test]
+    fn bands_leave_no_seam_at_any_scale() {
+        for caching in [true, false] {
+            for ppp in [1.0f32, 1.25, 1.5, 1.75, 2.25] {
+                let flat = Rect::from_min_max(pos2(10.0, 3.3), pos2(110.0, 997.1));
+                let (pixels, pw) = draw(ppp, caching, (120.0, 1000.0), |ui| {
+                    let mut mesh = Mesh::default();
+                    mesh.add_colored_rect(flat, Color32::from_white_alpha(90));
+                    add_banded(ui.painter(), flat, std::sync::Arc::new(mesh));
+                });
+                let x = pw / 2;
+                let inside = ((flat.min.y * ppp).ceil() as usize + 1)..((flat.max.y * ppp).floor() as usize - 1);
+                let want = pixels[inside.start * pw + x];
+                for y in inside {
+                    assert_eq!(pixels[y * pw + x], want, "row {y} at scale {ppp}, caching {caching}");
+                }
+            }
+        }
+    }
+
+    /// A clip off the pixel grid (a scroll area part way through a row)
+    /// covers the same rows whichever path draws it.
+    #[test]
+    fn a_fractional_clip_covers_the_same_rows_on_both_paths() {
+        let rows = |caching| {
+            let (pixels, pw) = draw(1.0, caching, (16.0, 40.0), |ui| {
+                let clip = Rect::from_min_max(pos2(0.0, 10.6), pos2(16.0, 20.4));
+                ui.painter().with_clip_rect(clip).rect_filled(Rect::from_min_size(Pos2::ZERO, vec2(16.0, 40.0)), 0.0, Color32::WHITE);
+            });
+            (0..40).filter(|y| pixels[y * pw + 8][0] > 0).collect::<Vec<usize>>()
+        };
+        assert_eq!(rows(true), rows(false));
+        assert_eq!(rows(true), (11..20).collect::<Vec<_>>());
+    }
 }

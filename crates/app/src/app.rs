@@ -84,6 +84,15 @@ impl App {
 }
 
 impl App {
+    /// The folder the result shows, once a scan is done.
+    #[cfg_attr(not(feature = "shot"), allow(dead_code))]
+    pub fn focus(&self) -> Option<std::path::PathBuf> {
+        match &self.screen {
+            Screen::Result(view) => Some(view.focus_path()),
+            _ => None,
+        }
+    }
+
     /// One frame of the whole window.
     pub fn frame(&mut self, ui: &mut Ui) {
         // A finished scan moves to its result.
@@ -123,9 +132,14 @@ impl App {
                 Screen::Failed { path, .. } => (Some(path.as_path()), false),
             };
             let bar = Sidebar { drives: &self.drives, admin: self.admin, offer_elevate: self.offer_elevate, active, busy };
+            // Each side clips to its own rect: egui merges shapes sharing a
+            // clip rect into one primitive, and the sky must stay apart from
+            // what changes above it.
             let mut sui = ui.new_child(UiBuilder::new().max_rect(side).id_salt("sidebar"));
+            sui.set_clip_rect(side);
             let side_action = sidebar::show(&mut sui, side, &bar);
             let mut mui = ui.new_child(UiBuilder::new().max_rect(main).id_salt("main"));
+            mui.set_clip_rect(main);
             let shown = match &mut self.screen {
                 Screen::Home => screens::home::show(&mut mui, &self.drives, self.admin, self.home_born),
                 Screen::Scanning(state) => screens::scanning::show(&mut mui, state),

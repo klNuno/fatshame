@@ -51,7 +51,7 @@ fn parse_args() -> Args {
             Some("--tab") => args.tab = value(),
             Some("--show-elevate") => args.show_elevate = true,
             #[cfg(feature = "shot")]
-            Some(flag @ ("--shot" | "--size" | "--ppp" | "--wait" | "--hover" | "--click")) => {
+            Some(flag @ ("--shot" | "--size" | "--ppp" | "--wait" | "--hover" | "--click" | "--sweep")) => {
                 let flag = flag.to_string();
                 let v = value().unwrap_or_default();
                 let s = args.shot.get_or_insert_with(|| shot::Shot {
@@ -61,6 +61,7 @@ fn parse_args() -> Args {
                     wait: 1.0,
                     hover: None,
                     click: None,
+                    sweep: None,
                 });
                 let pair = |v: &str, sep| v.split_once(sep).and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)));
                 match flag.as_str() {
@@ -69,6 +70,10 @@ fn parse_args() -> Args {
                     "--ppp" => s.ppp = v.parse().unwrap_or(s.ppp),
                     "--wait" => s.wait = v.parse().unwrap_or(s.wait),
                     "--click" => s.click = pair(&v, ',').map(|(x, y)| egui::pos2(x, y)),
+                    "--sweep" => {
+                        let n: Vec<f32> = v.split(',').filter_map(|x| x.parse().ok()).collect();
+                        s.sweep = (n.len() == 4).then(|| (egui::pos2(n[0], n[1]), egui::pos2(n[2], n[3])));
+                    }
                     _ => s.hover = pair(&v, ',').map(|(x, y)| egui::pos2(x, y)),
                 }
             }

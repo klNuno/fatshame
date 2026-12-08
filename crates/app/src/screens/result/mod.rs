@@ -1,9 +1,11 @@
 //! Result: where you are and what it weighs on top, the bubbles of the
-//! focus folder with its list beside them, the file types along the bottom.
+//! focus folder with the explorer beside them, the file types along the bottom.
 
 mod bubbles;
 mod extensions;
-mod list;
+mod explorer;
+
+use std::sync::{Arc, mpsc};
 
 use egui::{Align2, CornerRadius, Rect, Sense, Ui, UiBuilder, pos2, vec2};
 use fatshame_scan::{Engine, NONE, NodeId};
@@ -18,7 +20,7 @@ use crate::widgets::{self, ButtonKind, font, semi};
 use crate::{Args, fmt, shell};
 
 use bubbles::{MapEvent, MapView, crumb};
-use list::ContentList;
+use explorer::Explorer;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -27,22 +29,27 @@ enum Tab {
 }
 
 pub struct ResultView {
-    loaded: Box<Loaded>,
+    loaded: Arc<Loaded>,
     ext_cats: Vec<u8>,
     map: MapView,
-    list: ContentList,
+    explorer: Explorer,
     selected: Option<NodeId>,
     focus: NodeId,
     tab: Tab,
     born: f64,
-    /// The row the list's pointer was on last frame: its bubble gets a ring.
+    /// The row the explorer's pointer was on last frame: its bubble gets a ring.
     list_hot: Option<NodeId>,
     /// The category the legend's pointer is on: only its bubbles stay lit.
     dim: Option<u8>,
     legend: Option<(NodeId, [u64; Category::COUNT])>,
+    /// Sums the legend of big folders off the frame.
+    legends: Option<Legends>,
 }
 
 const LIST_W: f32 = 330.0;
+
+/// Folders up to this many nodes get their legend within the frame.
+const LEGEND_SYNC: u32 = 50_000;
 
 impl ResultView {
     pub fn new(loaded: Box<Loaded>, now: f64) -> ResultView {
@@ -51,7 +58,7 @@ impl ResultView {
         ResultView {
             ext_cats,
             map: MapView::default(),
-            list: ContentList::default(),
+            explorer: Explorer::default(),
             selected: None,
             focus: tree.root(),
             tab: Tab::Bubbles,
@@ -59,8 +66,15 @@ impl ResultView {
             list_hot: None,
             dim: None,
             legend: None,
-            loaded,
+            legends: None,
+            loaded: Arc::from(loaded),
         }
+    }
+
+    /// The folder in view, for the capture harness.
+    #[cfg_attr(not(feature = "shot"), allow(dead_code))]
+    pub fn focus_path(&self) -> std::path::PathBuf {
+        self.loaded.scan.tree.path(self.focus)
     }
 
     pub fn root(&self) -> &std::path::Path {
@@ -148,7 +162,7 @@ impl ResultView {
         let main = Rect::from_min_max(body.min, pos2(body.max.x, body.max.y - legend_h - 10.0));
         let legend = Rect::from_min_max(pos2(body.min.x, main.max.y + 10.0), body.max);
         self.dim = self.legend(ui, legend);
-        // The list sits beside the map, or under it in a narrow window.
+        // The explorer sits beside the map, or under it in a narrow window.
         let (map_rect, list_rect) = if main.width() >= 620.0 {
             let w = (main.width() * 0.36).clamp(240.0, LIST_W);
             (Rect::from_min_max(main.min, pos2(main.max.x - w - 12.0, main.max.y)), Rect::from_min_max(pos2(main.max.x - w, main.min.y), main.max))
@@ -159,11 +173,13 @@ impl ResultView {
         let tree = &self.loaded.scan.tree;
         let cats = &self.loaded.cats;
         let (map_event, map_hot) = self.map.show(ui, map_rect, tree, cats, self.focus, self.selected, self.list_hot, self.dim);
-        let (list_event, list_hot) = self.list.show(ui, list_rect, tree, cats, self.focus, self.selected, map_hot);
-        self.list_hot = list_hot;
-        if list_hot.is_some() {
+        let (list_event, list_hot) = self.explorer.show(ui, list_rect, tree, cats, self.focus, self.selected, map_hot);
+        // The map drew before the explorer: one more frame lights the
+        // bubble of a row newly under the pointer, or puts out the last.
+        if list_hot != self.list_hot {
             ui.ctx().request_repaint();
         }
+        self.list_hot = list_hot;
         map_event.or(list_event)
     }
 
@@ -171,13 +187,30 @@ impl ResultView {
     fn legend(&mut self, ui: &mut Ui, rect: Rect) -> Option<u8> {
         let tree = &self.loaded.scan.tree;
         if self.legend.map(|(f, _)| f) != Some(self.focus) {
-            self.legend = Some((self.focus, category::totals(tree, &self.loaded.cats, self.focus)));
+            let node = tree.node(self.focus);
+            if node.files + node.dirs < LEGEND_SYNC {
+                self.legend = Some((self.focus, category::totals(tree, &self.loaded.cats, self.focus)));
+            } else {
+                // A million nodes take milliseconds to sum: off the frame, so
+                // the zoom stays smooth; the last legend shows meanwhile.
+                let (loaded, ctx) = (&self.loaded, ui.ctx());
+                let legends = self.legends.get_or_insert_with(|| Legends::new(loaded.clone(), ctx.clone()));
+                if let Some(totals) = legends.get(self.focus) {
+                    self.legend = Some((self.focus, totals));
+                }
+            }
         }
+        // Another folder's legend, until this one's is summed: shown faded,
+        // and not to pick from, as it would light the wrong bubbles.
+        let stale = self.legend.is_some_and(|(f, _)| f != self.focus);
         let totals = self.legend.map(|(_, t)| t).unwrap_or_default();
         let sum: u64 = totals.iter().sum::<u64>().max(1);
         let mut order: Vec<usize> = (0..Category::COUNT).filter(|&i| totals[i] > 0).collect();
         order.sort_by(|&a, &b| totals[b].cmp(&totals[a]));
-        let p = ui.painter().clone();
+        let mut p = ui.painter().clone();
+        if stale {
+            p.multiply_opacity(0.45);
+        }
         let mut x = rect.min.x;
         let mut hovered = None;
         for i in order {
@@ -191,7 +224,9 @@ impl ResultView {
             }
             let item = Rect::from_min_size(pos2(x, rect.min.y), vec2(w, rect.height()));
             let r = ui.interact(item, ui.scope_id().with(("legend", i)), Sense::hover());
-            let hover = ui.ctx().animate_bool_with_time(r.id, r.hovered(), motion::HOVER);
+            // egui tracks hover under any sense: a stale legend must not light up.
+            let hot = !stale && r.hovered();
+            let hover = ui.ctx().animate_bool_with_time(r.id, hot, motion::HOVER);
             gloss::glass(
                 &p,
                 item,
@@ -203,10 +238,12 @@ impl ResultView {
             gloss::dot(&p, pos2(item.min.x + 22.0, cy), 9.0, CATEGORY[i]);
             p.text(pos2(item.min.x + 38.0, cy), Align2::LEFT_CENTER, name, semi(text::SMALL + 0.5), P.fg);
             p.text(pos2(item.min.x + 38.0 + w1 + 8.0, cy), Align2::LEFT_CENTER, size, font(text::SMALL + 0.5), P.fg_muted);
-            if r.hovered() {
+            if hot {
                 hovered = Some(i as u8);
             }
-            let _ = r.on_hover_text(fmt::percent(totals[i], sum));
+            if !stale {
+                let _ = r.on_hover_text(fmt::percent(totals[i], sum));
+            }
             x += w + 8.0;
         }
         hovered
@@ -366,5 +403,49 @@ impl ResultView {
                 self.tab = tab;
             }
         }
+    }
+}
+
+type Totals = [u64; Category::COUNT];
+
+/// One thread that sums legends, the last folder asked first: zooms in a
+/// row queue no work for the folders passed through.
+struct Legends {
+    ask: mpsc::Sender<NodeId>,
+    got: mpsc::Receiver<(NodeId, Totals)>,
+    asked: Option<NodeId>,
+}
+
+impl Legends {
+    fn new(loaded: Arc<Loaded>, ctx: egui::Context) -> Legends {
+        let (ask, asks) = mpsc::channel::<NodeId>();
+        let (give, got) = mpsc::channel();
+        // It ends with the result view, when `ask` drops.
+        std::thread::spawn(move || {
+            while let Ok(mut id) = asks.recv() {
+                while let Ok(later) = asks.try_recv() {
+                    id = later;
+                }
+                if give.send((id, category::totals(&loaded.scan.tree, &loaded.cats, id))).is_err() {
+                    break;
+                }
+                ctx.request_repaint();
+            }
+        });
+        Legends { ask, got, asked: None }
+    }
+
+    /// The totals of `id` once summed; asks for them the first time.
+    fn get(&mut self, id: NodeId) -> Option<Totals> {
+        if self.asked != Some(id) {
+            let _ = self.ask.send(id);
+            self.asked = Some(id);
+        }
+        let totals = self.got.try_iter().filter(|r| r.0 == id).last().map(|r| r.1);
+        if totals.is_some() {
+            // Asked again if the view comes back here after another folder.
+            self.asked = None;
+        }
+        totals
     }
 }
