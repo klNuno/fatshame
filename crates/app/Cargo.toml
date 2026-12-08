@@ -18,6 +18,11 @@ egui_software_backend = { path = "vendor/egui_software_backend", features = ["ra
 egui = { version = "0.38", default-features = false }
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 sys-locale = "0.3"
+png = { version = "0.18", optional = true }
+
+[features]
+# `--shot <file.png>`: one frame rendered without a window, for captures.
+shot = ["dep:png"]
 
 [build-dependencies]
 embed-resource = "3"

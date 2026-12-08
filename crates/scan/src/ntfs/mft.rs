@@ -697,6 +697,7 @@ mod read {
         let mut data = [0u8; 128];
         let got = volume::ioctl(&first, win::FSCTL_GET_NTFS_VOLUME_DATA, &0u64, &mut data).map_err(|e| failed("FSCTL_GET_NTFS_VOLUME_DATA", e))?;
         let g = Geometry::parse(&data[..got]).ok_or_else(|| ScanError::NtfsUnavailable("unexpected NTFS volume data".into()))?;
+        progress.total.store(g.records(), Ordering::Relaxed);
         let mut read = |offset: u64, len: usize| -> Result<Vec<u8>, String> {
             let mut buf = Aligned::new(len);
             let raw = buf.get(len);
@@ -750,6 +751,7 @@ mod read {
                 progress.files.fetch_add(l.files - before.0, Ordering::Relaxed);
                 progress.dirs.fetch_add(l.folders - before.1, Ordering::Relaxed);
                 progress.bytes.fetch_add(l.bytes - before.2, Ordering::Relaxed);
+                progress.done.fetch_add(batch.seen, Ordering::Relaxed);
             }
             if parsed.is_err() {
                 stop.store(true, Ordering::Relaxed);

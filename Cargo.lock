@@ -942,6 +942,7 @@ dependencies = [
  "embed-resource",
  "fatshame-scan",
  "libc",
+ "png",
  "rfd",
  "softbuffer",
  "sys-locale",

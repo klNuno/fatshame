@@ -28,6 +28,9 @@ pub struct Job {
     pub path: PathBuf,
     pub progress: Arc<Progress>,
     pub started: Instant,
+    /// Bytes in use on the volume when the scan covers a whole drive: what
+    /// the walk's bytes add up to, for a progress estimate.
+    pub expected: Option<u64>,
     /// The scan thread; taken once it ended.
     thread: Option<JoinHandle<Outcome>>,
 }
@@ -79,7 +82,7 @@ impl Job {
                 if p.cancelled() { Outcome::Cancelled } else { outcome }
             })
             .expect("spawn the scan thread");
-        Job { path, progress, started: Instant::now(), thread: Some(thread) }
+        Job { path, progress, started: Instant::now(), expected: None, thread: Some(thread) }
     }
 
     pub fn cancel(&self) {
@@ -108,6 +111,18 @@ impl Job {
             }
         };
         Some(outcome)
+    }
+
+    /// How far the scan is, in 0..=1: the engine's own count when it has one
+    /// (the MFT engine knows its record count), else the bytes found over the
+    /// bytes in use, held under 1 since sizes on disk and file sizes differ.
+    pub fn fraction(&self) -> Option<f32> {
+        if let Some(f) = self.progress.fraction() {
+            return Some(f as f32);
+        }
+        let expected = self.expected.filter(|&e| e > 0)?;
+        let found = self.progress.bytes.load(Ordering::Relaxed);
+        Some((found as f64 / expected as f64).min(0.97) as f32)
     }
 
     pub fn elapsed(&self) -> Duration {
@@ -171,6 +186,20 @@ fn demo_tree(root: PathBuf, nodes: usize, progress: &Progress) -> Tree {
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn the_fraction_prefers_the_engine_count_and_falls_back_to_bytes() {
+        let mut job = Job::spawn("/x".into(), egui::Context::default(), |_| Outcome::Cancelled);
+        assert_eq!(job.fraction(), None, "a folder scan with no engine total");
+        job.expected = Some(1000);
+        job.progress.bytes.store(250, Ordering::Relaxed);
+        assert_eq!(job.fraction(), Some(0.25));
+        job.progress.bytes.store(5000, Ordering::Relaxed);
+        assert_eq!(job.fraction(), Some(0.97), "an estimate never claims the end");
+        job.progress.total.store(10, Ordering::Relaxed);
+        job.progress.done.store(4, Ordering::Relaxed);
+        assert_eq!(job.fraction(), Some(0.4));
+    }
 
     /// Polls `take` for up to 5 s.
     fn wait(job: &mut Job) -> Option<Outcome> {

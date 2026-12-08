@@ -2,7 +2,7 @@
 
 See what fills your disk. Fast, free and open source.
 
-fatshame scans a whole drive in a couple of seconds and shows where the space went: a size tree on the left, a treemap on the right, file types in a third tab. No freemium tier, no nag screen.
+fatshame scans a whole drive in a couple of seconds and shows where the space went: every folder as a bubble holding its content, sized by what it takes on disk, with the biggest items listed beside it and file types in a second tab. No freemium tier, no nag screen.
 
 ## Speed
 
@@ -21,8 +21,8 @@ Peak memory of the command-line scanner: 267 MB on the system drive, 354 MB on t
 
 Download `fatshame.exe`, run it, click a drive. Right-click it and choose "Run as administrator" for the fast scan; without admin rights it still works, with the folder walk.
 
-- Double-click a folder in the treemap to zoom in, Backspace to go back up.
-- Right-click a row or a tile to open it in Explorer or copy its path.
+- Click a folder bubble to zoom in, Backspace or the back mouse button to go back up.
+- Right-click a bubble or a row to open it in Explorer or copy its path.
 - The interface follows your system language (English and French).
 
 It draws on the CPU, so it runs on machines without a graphics driver: virtual machines, remote desktop sessions, old PCs.
@@ -37,4 +37,4 @@ cargo build --release
 
 ## License
 
-MIT OR Apache-2.0, at your option. The interface theme and the CPU rasterizer are adapted from [accshift](https://github.com/klNuno/accshift) (MIT), itself built on [egui_software_backend](https://github.com/DGriffin91/egui_software_backend) (MIT OR Apache-2.0).
+MIT OR Apache-2.0, at your option. The icons, the window code and the CPU rasterizer are adapted from [accshift](https://github.com/klNuno/accshift) (MIT), itself built on [egui_software_backend](https://github.com/DGriffin91/egui_software_backend) (MIT OR Apache-2.0).

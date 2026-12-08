@@ -22,6 +22,8 @@ pub struct Strings {
     pub scanning: &'static str,
     pub files: &'static str,
     pub folders: &'static str,
+    pub file_one: &'static str,
+    pub folder_one: &'static str,
     pub size: &'static str,
     pub elapsed: &'static str,
     pub cancel: &'static str,
@@ -32,20 +34,24 @@ pub struct Strings {
     pub scanned_in: &'static str,
     pub denied: &'static str,
     pub denied_hint: &'static str,
-    pub col_name: &'static str,
-    pub col_size: &'static str,
     pub col_alloc: &'static str,
     pub col_percent: &'static str,
     pub col_files: &'static str,
-    pub col_modified: &'static str,
     pub col_ext: &'static str,
     pub tab_map: &'static str,
+    pub home_hint: &'static str,
+    pub drives_title: &'static str,
+    pub up: &'static str,
+    pub empty_folder: &'static str,
+    pub weightless: &'static str,
+    pub share: &'static str,
+    pub inside: &'static str,
+    pub modified_on: &'static str,
     pub tab_ext: &'static str,
     pub open_in_files: &'static str,
     pub copy_path: &'static str,
     pub zoom_in: &'static str,
     pub small_items: &'static str,
-    pub map_hint: &'static str,
     pub on_disk: &'static str,
     pub no_ext: &'static str,
     pub categories: [&'static str; Category::COUNT],
@@ -69,6 +75,8 @@ pub const EN: Strings = Strings {
     scanning: "Scanning",
     files: "Files",
     folders: "Folders",
+    file_one: "file",
+    folder_one: "folder",
     size: "Size",
     elapsed: "Time",
     cancel: "Cancel",
@@ -79,20 +87,24 @@ pub const EN: Strings = Strings {
     scanned_in: "Scanned in {time}",
     denied: "{n} folders locked",
     denied_hint: "These folders could not be read, so their size is a lower bound. Run as administrator to read them.",
-    col_name: "Name",
-    col_size: "Size",
     col_alloc: "On disk",
     col_percent: "%",
     col_files: "Files",
-    col_modified: "Modified",
     col_ext: "Type",
-    tab_map: "Map",
+    tab_map: "Bubbles",
+    home_hint: "Click a drive to scan it.",
+    drives_title: "Drives",
+    up: "Up a level",
+    empty_folder: "This folder is empty.",
+    weightless: "Nothing here takes any space.",
+    share: "{p} of {name}",
+    inside: "In this folder",
+    modified_on: "Modified {d}",
     tab_ext: "Types",
     open_in_files: "Show in file manager",
     copy_path: "Copy path",
     zoom_in: "Zoom in",
     small_items: "{n} small items",
-    map_hint: "Click selects, double-click zooms into a folder.",
     on_disk: "on disk",
     no_ext: "(none)",
     categories: [
@@ -118,6 +130,8 @@ pub const FR: Strings = Strings {
     scanning: "Analyse",
     files: "Fichiers",
     folders: "Dossiers",
+    file_one: "fichier",
+    folder_one: "dossier",
     size: "Taille",
     elapsed: "Temps",
     cancel: "Annuler",
@@ -128,20 +142,24 @@ pub const FR: Strings = Strings {
     scanned_in: "Analysé en {time}",
     denied: "{n} dossiers verrouillés",
     denied_hint: "Ces dossiers n'ont pas pu être lus, leur taille est donc un minimum. Lance en administrateur pour les lire.",
-    col_name: "Nom",
-    col_size: "Taille",
     col_alloc: "Sur disque",
     col_percent: "%",
     col_files: "Fichiers",
-    col_modified: "Modifié",
     col_ext: "Type",
-    tab_map: "Carte",
+    tab_map: "Bulles",
+    home_hint: "Clique sur un disque pour l'analyser.",
+    drives_title: "Disques",
+    up: "Dossier parent",
+    empty_folder: "Ce dossier est vide.",
+    weightless: "Rien ici ne prend de place.",
+    share: "{p} de {name}",
+    inside: "Dans ce dossier",
+    modified_on: "Modifié le {d}",
     tab_ext: "Types",
     open_in_files: "Afficher dans l'explorateur",
     copy_path: "Copier le chemin",
     zoom_in: "Zoomer",
     small_items: "{n} petits éléments",
-    map_hint: "Clic pour sélectionner, double-clic pour entrer dans un dossier.",
     on_disk: "sur disque",
     no_ext: "(aucune)",
     categories: [
@@ -165,4 +183,17 @@ pub fn t() -> &'static Strings {
 
 pub fn is_french() -> bool {
     std::ptr::eq(t(), &FR)
+}
+
+/// "1 file", "3 files"; French keeps the singular for 0 and 1.
+pub fn files(n: u64) -> String {
+    let one = if is_french() { n <= 1 } else { n == 1 };
+    let word = if one { t().file_one.to_owned() } else { t().files.to_lowercase() };
+    format!("{} {word}", crate::fmt::count(n))
+}
+
+pub fn folders(n: u64) -> String {
+    let one = if is_french() { n <= 1 } else { n == 1 };
+    let word = if one { t().folder_one.to_owned() } else { t().folders.to_lowercase() };
+    format!("{} {word}", crate::fmt::count(n))
 }

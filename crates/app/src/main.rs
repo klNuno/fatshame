@@ -6,10 +6,14 @@ mod app;
 mod category;
 mod drives;
 mod fmt;
+mod gloss;
 mod i18n;
 mod job;
+mod pack;
 mod screens;
 mod shell;
+#[cfg(feature = "shot")]
+mod shot;
 mod theme;
 mod widgets;
 mod window;
@@ -29,6 +33,8 @@ pub struct Args {
     pub tab: Option<String>,
     /// Shows the "restart as administrator" offer on any OS, for captures.
     pub show_elevate: bool,
+    #[cfg(feature = "shot")]
+    pub shot: Option<shot::Shot>,
 }
 
 fn parse_args() -> Args {
@@ -44,6 +50,28 @@ fn parse_args() -> Args {
             Some("--zoom") => args.zoom = value(),
             Some("--tab") => args.tab = value(),
             Some("--show-elevate") => args.show_elevate = true,
+            #[cfg(feature = "shot")]
+            Some(flag @ ("--shot" | "--size" | "--ppp" | "--wait" | "--hover" | "--click")) => {
+                let flag = flag.to_string();
+                let v = value().unwrap_or_default();
+                let s = args.shot.get_or_insert_with(|| shot::Shot {
+                    out: "shot.png".into(),
+                    size: (1280.0, 800.0),
+                    ppp: 1.0,
+                    wait: 1.0,
+                    hover: None,
+                    click: None,
+                });
+                let pair = |v: &str, sep| v.split_once(sep).and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)));
+                match flag.as_str() {
+                    "--shot" => s.out = v.into(),
+                    "--size" => s.size = pair(&v, 'x').unwrap_or(s.size),
+                    "--ppp" => s.ppp = v.parse().unwrap_or(s.ppp),
+                    "--wait" => s.wait = v.parse().unwrap_or(s.wait),
+                    "--click" => s.click = pair(&v, ',').map(|(x, y)| egui::pos2(x, y)),
+                    _ => s.hover = pair(&v, ',').map(|(x, y)| egui::pos2(x, y)),
+                }
+            }
             _ => {}
         }
     }
@@ -52,7 +80,17 @@ fn parse_args() -> Args {
 
 fn main() {
     let args = parse_args();
+    #[cfg(feature = "shot")]
+    let mut args = args;
     i18n::init(args.lang.as_deref());
+    #[cfg(feature = "shot")]
+    if let Some(shot) = args.shot.take() {
+        if let Err(e) = shot::run(args, shot) {
+            eprintln!("fatshame: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let viewport = egui::ViewportBuilder::default()
         .with_title("fatshame")
         .with_app_id("fatshame")

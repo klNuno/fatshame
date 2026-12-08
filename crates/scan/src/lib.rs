@@ -47,12 +47,30 @@ pub struct Progress {
     pub files: AtomicU64,
     pub dirs: AtomicU64,
     pub bytes: AtomicU64,
+    /// Work units the scan will go through, 0 while unknown: the MFT engine
+    /// sets its record count before the first read. The walk cannot know.
+    pub total: AtomicU64,
+    /// Work units done so far, out of `total`.
+    pub done: AtomicU64,
     pub cancel: AtomicBool,
 }
 
 impl Progress {
     pub fn cancelled(&self) -> bool {
         self.cancel.load(Ordering::Relaxed)
+    }
+
+    /// `done / total` in 0..=1, `None` while the total is unknown.
+    pub fn fraction(&self) -> Option<f64> {
+        let total = self.total.load(Ordering::Relaxed);
+        (total > 0).then(|| (self.done.load(Ordering::Relaxed) as f64 / total as f64).min(1.0))
+    }
+
+    /// Back to zero, for the next engine after one failed.
+    fn reset(&self) {
+        for counter in [&self.files, &self.dirs, &self.bytes, &self.total, &self.done] {
+            counter.store(0, Ordering::Relaxed);
+        }
     }
 }
 
@@ -96,11 +114,6 @@ pub fn scan(root: &Path, options: &ScanOptions, progress: &Progress) -> Result<S
         // Fastest first: raw `$MFT`, then the file layout, then the walk.
         // Any failure but a cancel falls through to the next engine.
         Engine::Auto => {
-            let reset = || {
-                progress.files.store(0, Ordering::Relaxed);
-                progress.dirs.store(0, Ordering::Relaxed);
-                progress.bytes.store(0, Ordering::Relaxed);
-            };
             let mut attempt = None;
             for (engine, run) in [(Engine::Mft, scan_mft as EngineFn), (Engine::Ntfs, scan_ntfs as EngineFn)] {
                 match run(root, options, progress) {
@@ -109,7 +122,7 @@ pub fn scan(root: &Path, options: &ScanOptions, progress: &Progress) -> Result<S
                         break;
                     }
                     Err(ScanError::Cancelled) => return Err(ScanError::Cancelled),
-                    Err(_) => reset(),
+                    Err(_) => progress.reset(),
                 }
             }
             match attempt {
@@ -190,4 +203,23 @@ pub fn peak_memory_bytes() -> u64 {
         .map_or(0, |kib| kib * 1024);
     #[cfg(not(any(windows, target_os = "linux")))]
     0
+}
+
+#[cfg(test)]
+mod progress_tests {
+    use super::*;
+
+    #[test]
+    fn the_fraction_is_unknown_until_an_engine_sets_a_total() {
+        let p = Progress::default();
+        assert_eq!(p.fraction(), None);
+        p.total.store(200, Ordering::Relaxed);
+        p.done.store(50, Ordering::Relaxed);
+        assert_eq!(p.fraction(), Some(0.25));
+        p.done.store(300, Ordering::Relaxed);
+        assert_eq!(p.fraction(), Some(1.0), "never past the end");
+        p.files.store(7, Ordering::Relaxed);
+        p.reset();
+        assert_eq!((p.fraction(), p.files.load(Ordering::Relaxed)), (None, 0));
+    }
 }

@@ -1,57 +1,70 @@
-//! Result: header, tree table on the left, treemap or file types on the right.
+//! Result: where you are and what it weighs on top, the bubbles of the
+//! focus folder with its list beside them, the file types along the bottom.
 
+mod bubbles;
 mod extensions;
-mod layout;
-mod table;
-mod treemap;
+mod list;
 
-use egui::{Align2, CornerRadius, Frame, Margin, Panel, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2};
+use egui::{Align2, CornerRadius, Rect, Sense, Ui, UiBuilder, pos2, vec2};
 use fatshame_scan::{Engine, NONE, NodeId};
 
 use crate::app::Action;
+use crate::category::{self, Category};
+use crate::gloss;
 use crate::i18n::t;
 use crate::job::Loaded;
-use crate::theme::{PALETTE as P, icons, motion, radius, space, text};
+use crate::theme::{CATEGORY, PALETTE as P, icons, motion, text};
 use crate::widgets::{self, ButtonKind, font, semi};
 use crate::{Args, fmt, shell};
 
-use table::{Table, TableEvent};
-use treemap::{MapEvent, MapView};
+use bubbles::{MapEvent, MapView, crumb};
+use list::ContentList;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
-    Map,
+    Bubbles,
     Types,
 }
 
 pub struct ResultView {
     loaded: Box<Loaded>,
     ext_cats: Vec<u8>,
-    table: Table,
     map: MapView,
+    list: ContentList,
     selected: Option<NodeId>,
     focus: NodeId,
     tab: Tab,
     born: f64,
+    /// The row the list's pointer was on last frame: its bubble gets a ring.
+    list_hot: Option<NodeId>,
+    /// The category the legend's pointer is on: only its bubbles stay lit.
+    dim: Option<u8>,
+    legend: Option<(NodeId, [u64; Category::COUNT])>,
 }
 
-const HEADER_H: f32 = 72.0;
+const LIST_W: f32 = 330.0;
 
 impl ResultView {
     pub fn new(loaded: Box<Loaded>, now: f64) -> ResultView {
         let tree = &loaded.scan.tree;
-        let table = Table::new(tree);
         let ext_cats = extensions::categories(&loaded.exts);
         ResultView {
-            table,
             ext_cats,
             map: MapView::default(),
-            selected: Some(tree.root()),
+            list: ContentList::default(),
+            selected: None,
             focus: tree.root(),
-            tab: Tab::Map,
+            tab: Tab::Bubbles,
             born: now,
+            list_hot: None,
+            dim: None,
+            legend: None,
             loaded,
         }
+    }
+
+    pub fn root(&self) -> &std::path::Path {
+        self.loaded.scan.tree.root_path()
     }
 
     /// The hidden capture flags: `--zoom`, `--select` (paths below the
@@ -59,12 +72,9 @@ impl ResultView {
     pub fn apply_args(&mut self, args: &Args) {
         if let Some(id) = args.zoom.as_deref().and_then(|p| self.find(p)) {
             self.focus = id;
-            self.selected = Some(id);
-            self.table.reveal(&self.loaded.scan.tree, id);
         }
         if let Some(id) = args.select.as_deref().and_then(|p| self.find(p)) {
             self.selected = Some(id);
-            self.table.reveal(&self.loaded.scan.tree, id);
         }
         if args.tab.as_deref() == Some("types") {
             self.tab = Tab::Types;
@@ -81,78 +91,34 @@ impl ResultView {
     }
 
     pub fn show(&mut self, ui: &mut Ui) -> Option<Action> {
-        let mut action = None;
-        let full = ui.max_rect();
-        let header = Rect::from_min_size(full.min, vec2(full.width(), HEADER_H));
-        let mut hui = ui.new_child(UiBuilder::new().max_rect(header));
-        if let Some(a) = self.header(&mut hui) {
-            action = Some(a);
-        }
+        let full = ui.max_rect().shrink2(vec2(10.0, 0.0));
+        let full = Rect::from_min_max(pos2(full.min.x, full.min.y + 10.0), pos2(full.max.x - 4.0, full.max.y - 10.0));
+        let bar = Rect::from_min_size(full.min, vec2(full.width(), 40.0));
+        let mut action = self.top_bar(ui, bar);
 
         let enter = widgets::entrance(ui, self.born, 0.0);
-        let body = Rect::from_min_max(pos2(full.min.x, header.max.y), full.max);
-        let mut bui = ui.new_child(UiBuilder::new().max_rect(body.translate(vec2(0.0, (1.0 - enter) * 8.0))));
-        bui.set_opacity(enter);
+        let summary = Rect::from_min_size(pos2(full.min.x, bar.max.y + 14.0), vec2(full.width(), 52.0));
+        self.summary(ui, summary, enter);
 
-        let card = Frame::new()
-            .fill(P.bg_card)
-            .stroke(Stroke::new(1.0, P.border))
-            .corner_radius(CornerRadius::same(radius::LG))
-            .inner_margin(Margin::same(8));
-        let mut table_event = None;
-        let mut map_event = None;
-        Panel::left("tree")
-            .resizable(true)
-            .default_size(body.width() * 0.5)
-            .size_range(320.0..=body.width() - 340.0)
-            .frame(Frame::new().inner_margin(Margin { left: 16, right: 6, top: 0, bottom: 16 }))
-            .show(&mut bui, |ui| {
-                card.show(ui, |ui| {
-                    ui.set_min_size(ui.available_size());
-                    table_event = self.table.show(ui, &self.loaded.scan.tree, self.selected);
-                });
-            });
-        egui::CentralPanel::default()
-            .frame(Frame::new().inner_margin(Margin { left: 6, right: 16, top: 0, bottom: 16 }))
-            .show(&mut bui, |ui| {
-                card.show(ui, |ui| {
-                    ui.set_min_size(ui.available_size());
-                    self.tabs(ui);
-                    ui.add_space(6.0);
-                    let tree = &self.loaded.scan.tree;
-                    match self.tab {
-                        Tab::Map => {
-                            map_event = self.map.show(ui, tree, &self.loaded.cats, self.focus, self.selected);
-                        }
-                        Tab::Types => {
-                            let total = tree.node(tree.root()).alloc;
-                            extensions::show(ui, &self.loaded.exts, &self.ext_cats, total);
-                        }
-                    }
-                });
-            });
+        let body = Rect::from_min_max(pos2(full.min.x, summary.max.y + 10.0), full.max);
+        let body = body.translate(vec2(0.0, (1.0 - enter) * 10.0));
+        let mut bui = ui.new_child(UiBuilder::new().max_rect(body));
+        bui.set_opacity(enter);
+        let event = match self.tab {
+            Tab::Bubbles => self.bubbles_tab(&mut bui, body),
+            Tab::Types => {
+                let tree = &self.loaded.scan.tree;
+                extensions::show(&mut bui, body, &self.loaded.exts, &self.ext_cats, tree.node(tree.root()).alloc);
+                None
+            }
+        };
 
         let tree = &self.loaded.scan.tree;
-        match table_event {
-            Some(TableEvent::Select(id)) => self.selected = Some(id),
-            Some(TableEvent::Zoom(id)) => {
-                self.focus = id;
-                self.selected = Some(id);
-                self.tab = Tab::Map;
-            }
-            Some(TableEvent::Reveal(id)) => shell::reveal(&tree.path(id), tree.node(id).is_dir()),
-            Some(TableEvent::Copy(id)) => shell::copy_path(ui.ctx(), &tree.path(id)),
-            None => {}
-        }
-        match map_event {
-            Some(MapEvent::Select(id)) => {
-                self.selected = Some(id);
-                self.table.reveal(tree, id);
-            }
+        match event {
+            Some(MapEvent::Select(id)) => self.selected = Some(id),
             Some(MapEvent::Zoom(id)) => {
                 self.focus = id;
-                self.selected = Some(id);
-                self.table.reveal(tree, id);
+                self.selected = None;
             }
             Some(MapEvent::Reveal(id)) => shell::reveal(&tree.path(id), tree.node(id).is_dir()),
             Some(MapEvent::Copy(id)) => shell::copy_path(ui.ctx(), &tree.path(id)),
@@ -161,68 +127,169 @@ impl ResultView {
         // Backspace or the back mouse button: up one level.
         let up = ui.input(|i| i.key_pressed(egui::Key::Backspace) || i.pointer.button_clicked(egui::PointerButton::Extra1));
         if up && !ui.ctx().egui_wants_keyboard_input() {
-            let parent = tree.node(self.focus).parent;
-            if parent != NONE {
-                self.focus = parent;
-            }
+            self.go_up();
+        }
+        if action.is_none() && ui.input(|i| i.key_pressed(egui::Key::F5)) {
+            action = Some(Action::Scan(self.root().to_path_buf()));
         }
         action
     }
 
-    fn header(&mut self, ui: &mut Ui) -> Option<Action> {
-        let mut action = None;
-        let r = ui.max_rect().shrink2(vec2(space::LG, 0.0));
-        let cy = r.center().y;
-        let scan = &self.loaded.scan;
-        let tree = &scan.tree;
+    fn go_up(&mut self) {
+        let parent = self.loaded.scan.tree.node(self.focus).parent;
+        if parent != NONE {
+            self.selected = Some(self.focus);
+            self.focus = parent;
+        }
+    }
 
-        // Back to the drives.
-        let mut left = ui.new_child(
-            UiBuilder::new()
-                .max_rect(Rect::from_min_max(pos2(r.min.x, cy - 17.0), pos2(r.min.x + 200.0, cy + 17.0)))
-                .layout(egui::Layout::left_to_right(egui::Align::Center)),
-        );
-        let back = widgets::button(&mut left, ButtonKind::Ghost, t().back, Some(icons::back));
-        if back.clicked() {
-            action = Some(Action::Home);
+    fn bubbles_tab(&mut self, ui: &mut Ui, body: Rect) -> Option<MapEvent> {
+        let legend_h = 44.0;
+        let main = Rect::from_min_max(body.min, pos2(body.max.x, body.max.y - legend_h - 10.0));
+        let legend = Rect::from_min_max(pos2(body.min.x, main.max.y + 10.0), body.max);
+        self.dim = self.legend(ui, legend);
+        // The list sits beside the map, or under it in a narrow window.
+        let (map_rect, list_rect) = if main.width() >= 620.0 {
+            let w = (main.width() * 0.36).clamp(240.0, LIST_W);
+            (Rect::from_min_max(main.min, pos2(main.max.x - w - 12.0, main.max.y)), Rect::from_min_max(pos2(main.max.x - w, main.min.y), main.max))
+        } else {
+            let h = (main.height() * 0.42).max(150.0);
+            (Rect::from_min_max(main.min, pos2(main.max.x, main.max.y - h - 10.0)), Rect::from_min_max(pos2(main.min.x, main.max.y - h), main.max))
+        };
+        let tree = &self.loaded.scan.tree;
+        let cats = &self.loaded.cats;
+        let (map_event, map_hot) = self.map.show(ui, map_rect, tree, cats, self.focus, self.selected, self.list_hot, self.dim);
+        let (list_event, list_hot) = self.list.show(ui, list_rect, tree, cats, self.focus, self.selected, map_hot);
+        self.list_hot = list_hot;
+        if list_hot.is_some() {
+            ui.ctx().request_repaint();
+        }
+        map_event.or(list_event)
+    }
+
+    /// The category legend for the focus; returns the category hovered.
+    fn legend(&mut self, ui: &mut Ui, rect: Rect) -> Option<u8> {
+        let tree = &self.loaded.scan.tree;
+        if self.legend.map(|(f, _)| f) != Some(self.focus) {
+            self.legend = Some((self.focus, category::totals(tree, &self.loaded.cats, self.focus)));
+        }
+        let totals = self.legend.map(|(_, t)| t).unwrap_or_default();
+        let sum: u64 = totals.iter().sum::<u64>().max(1);
+        let mut order: Vec<usize> = (0..Category::COUNT).filter(|&i| totals[i] > 0).collect();
+        order.sort_by(|&a, &b| totals[b].cmp(&totals[a]));
+        let p = ui.painter().clone();
+        let mut x = rect.min.x;
+        let mut hovered = None;
+        for i in order {
+            let name = t().categories[i];
+            let size = fmt::bytes(totals[i]);
+            let w1 = widgets::text_width(ui, name, semi(text::SMALL + 0.5));
+            let w2 = widgets::text_width(ui, &size, font(text::SMALL + 0.5));
+            let w = 38.0 + w1 + 8.0 + w2 + 16.0;
+            if x + w > rect.max.x {
+                break;
+            }
+            let item = Rect::from_min_size(pos2(x, rect.min.y), vec2(w, rect.height()));
+            let r = ui.interact(item, ui.scope_id().with(("legend", i)), Sense::hover());
+            let hover = ui.ctx().animate_bool_with_time(r.id, r.hovered(), motion::HOVER);
+            gloss::glass(
+                &p,
+                item,
+                rect.height() * 0.5,
+                widgets::gloss_mix(P.glass, P.glass_lit, hover),
+                widgets::gloss_mix(P.glass_edge, P.glass_edge_hover, hover),
+            );
+            let cy = item.center().y;
+            gloss::dot(&p, pos2(item.min.x + 22.0, cy), 9.0, CATEGORY[i]);
+            p.text(pos2(item.min.x + 38.0, cy), Align2::LEFT_CENTER, name, semi(text::SMALL + 0.5), P.fg);
+            p.text(pos2(item.min.x + 38.0 + w1 + 8.0, cy), Align2::LEFT_CENTER, size, font(text::SMALL + 0.5), P.fg_muted);
+            if r.hovered() {
+                hovered = Some(i as u8);
+            }
+            let _ = r.on_hover_text(fmt::percent(totals[i], sum));
+            x += w + 8.0;
+        }
+        hovered
+    }
+
+    fn top_bar(&mut self, ui: &mut Ui, bar: Rect) -> Option<Action> {
+        let mut action = None;
+        let at_root = self.focus == self.loaded.scan.tree.root();
+
+        let up_rect = Rect::from_min_size(bar.min + vec2(0.0, 2.0), vec2(36.0, 36.0));
+        let mut up = ui.new_child(UiBuilder::new().max_rect(up_rect));
+        if at_root {
+            up.disable();
+        }
+        if widgets::round_button(&mut up, icons::back, t().up).clicked() {
+            self.go_up();
         }
 
-        // Right side, right to left: rescan, time, engine, denied, total.
-        let right_rect = Rect::from_min_max(pos2(r.max.x - 640.0, cy - 17.0), pos2(r.max.x, cy + 17.0));
+        // Right side, right to left: rescan, then the bubbles or types switch.
+        let right_rect = Rect::from_min_max(pos2(bar.max.x - 420.0, bar.min.y), bar.max);
         let mut right = ui.new_child(UiBuilder::new().max_rect(right_rect).layout(egui::Layout::right_to_left(egui::Align::Center)));
         if widgets::button(&mut right, ButtonKind::Primary, t().rescan, Some(icons::refresh)).clicked() {
-            action = Some(Action::Scan(tree.root_path().to_path_buf()));
+            action = Some(Action::Scan(self.root().to_path_buf()));
         }
-        right.add_space(space::SM);
-        let time = t().scanned_in.replace("{time}", &fmt::duration(scan.elapsed));
-        widgets::chip(&mut right, &time, P.fg_muted, None);
+        right.add_space(10.0);
+        let (seg, _) = right.allocate_exact_size(vec2(196.0, 36.0), Sense::hover());
+        self.tabs(ui, seg);
+
+        let crumbs = Rect::from_min_max(pos2(up_rect.max.x + 10.0, bar.min.y + 2.0), pos2(seg.min.x - 12.0, bar.max.y - 2.0));
+        if let Some(id) = self.breadcrumb(ui, crumbs) {
+            self.selected = None;
+            self.focus = id;
+            self.tab = Tab::Bubbles;
+        }
+        action
+    }
+
+    fn summary(&self, ui: &mut Ui, rect: Rect, enter: f32) {
+        let scan = &self.loaded.scan;
+        let tree = &scan.tree;
+        let node = tree.node(self.focus);
+        let weight = category::Weight::of(tree).get(tree, self.focus);
+        let mut p = ui.painter().clone();
+        p.set_opacity(enter);
+        let cy = rect.center().y;
+        let name = crumb(tree, self.focus);
+        let name = widgets::fit(ui, &name, &semi(text::HERO), rect.width() * 0.4);
+        let nr = widgets::heavy(&p, pos2(rect.min.x + 4.0, cy), Align2::LEFT_CENTER, &name, text::HERO, P.fg);
+        let sr = widgets::heavy(&p, pos2(nr.max.x + 16.0, cy), Align2::LEFT_CENTER, &fmt::bytes(weight), text::HERO, P.accent_light);
+
+        let chips = Rect::from_min_max(pos2(sr.max.x + 20.0, cy - 14.0), pos2(rect.max.x, cy + 14.0));
+        let mut row = ui.new_child(UiBuilder::new().max_rect(chips).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        row.set_opacity(enter);
+        row.spacing_mut().item_spacing.x = 8.0;
+        // Most telling first; a chip that does not fit is left out whole,
+        // except the locked folders warning, which shrinks to its count.
+        let fits = |row: &Ui, s: &str, icon: bool| widgets::chip_width(row, s, icon) + 8.0 <= row.available_width();
+        let denied = (scan.denied > 0).then(|| t().denied.replace("{n}", &fmt::count(scan.denied)));
+        let short = fmt::count(scan.denied);
+        let reserve = if denied.is_some() { widgets::chip_width(&row, &short, true) + 8.0 } else { 0.0 };
+        let counts = format!("{}, {}", crate::i18n::files(node.files as u64), crate::i18n::folders(node.dirs as u64));
+        if widgets::chip_width(&row, &counts, false) + 8.0 + reserve <= row.available_width() {
+            widgets::chip(&mut row, &counts, P.fg_muted, None);
+        }
+        if let Some(denied) = &denied {
+            if widgets::chip_width(&row, denied, true) + 38.0 <= row.available_width() {
+                widgets::chip(&mut row, denied, P.warning, Some(icons::lock));
+                widgets::info_dot(&mut row, t().denied_hint);
+            } else {
+                widgets::chip(&mut row, &short, P.warning, Some(icons::lock)).on_hover_text(format!("{denied}\n{}", t().denied_hint));
+            }
+        }
         let (engine, icon): (&str, Option<widgets::Icon>) = match scan.engine {
             Engine::Ntfs | Engine::Mft => (t().engine_fast, Some(icons::bolt)),
             _ => (t().engine_walk, None),
         };
-        widgets::chip(&mut right, engine, if icon.is_some() { P.accent } else { P.fg_muted }, icon);
-        if scan.denied > 0 {
-            widgets::info_dot(&mut right, t().denied_hint);
-            widgets::chip(&mut right, &t().denied.replace("{n}", &fmt::count(scan.denied)), P.warning, None);
+        if fits(&row, engine, icon.is_some()) {
+            widgets::chip(&mut row, engine, if icon.is_some() { P.accent_light } else { P.fg_muted }, icon);
         }
-        right.add_space(space::MD);
-        let root = tree.node(tree.root());
-        let total = fmt::bytes(root.alloc);
-        let tw = widgets::text_width(&right, &total, semi(text::HERO - 4.0));
-        let (tr, _) = right.allocate_exact_size(vec2(tw, 40.0), Sense::hover());
-        widgets::heavy(right.painter(), pos2(tr.max.x, cy - 6.0), Align2::RIGHT_CENTER, &total, text::HERO - 4.0, P.fg);
-        let files = format!("{} {}", fmt::count(root.files as u64), t().files.to_lowercase());
-        right.painter().text(pos2(tr.max.x, cy + 16.0), Align2::RIGHT_CENTER, files, font(text::SMALL), P.fg_subtle);
-        let right_min = right.min_rect().min.x;
-
-        // The breadcrumb of the treemap's focus, between the two.
-        let crumbs_rect = Rect::from_min_max(pos2(back.rect.max.x + space::LG, cy - 16.0), pos2(right_min - space::LG, cy + 16.0));
-        if let Some(id) = self.breadcrumb(ui, crumbs_rect) {
-            self.focus = id;
-            self.selected = Some(id);
-            self.tab = Tab::Map;
+        let time = t().scanned_in.replace("{time}", &fmt::duration(scan.elapsed));
+        if fits(&row, &time, false) {
+            widgets::chip(&mut row, &time, P.fg_muted, None);
         }
-        action
     }
 
     fn breadcrumb(&self, ui: &mut Ui, rect: Rect) -> Option<NodeId> {
@@ -238,33 +305,39 @@ impl ResultView {
         }
         chain.reverse();
         let p = ui.painter().with_clip_rect(rect);
-        p.rect(rect, CornerRadius::same(radius::MD), P.bg_card, Stroke::new(1.0, P.border), StrokeKind::Inside);
+        gloss::glass(&p, rect, rect.height() * 0.5, P.glass, P.glass_edge);
         // Fit from the end: the deepest crumbs matter most.
         let f = font(text::BODY);
-        let widths: Vec<f32> = chain
-            .iter()
-            .map(|&id| widgets::text_width(ui, &crumb_name(tree, id), f.clone()) + 16.0 + 18.0)
-            .collect();
+        let widths: Vec<f32> = chain.iter().map(|&id| widgets::text_width(ui, &crumb(tree, id), f.clone()) + 16.0 + 18.0).collect();
         let mut start = chain.len();
-        let mut used = 12.0;
+        let mut used = 28.0;
         while start > 0 && used + widths[start - 1] < rect.width() {
             used += widths[start - 1];
             start -= 1;
         }
-        let mut x = rect.min.x + 10.0;
+        let mut x = rect.min.x + 12.0;
+        icons::drive(&p, Rect::from_center_size(pos2(x + 8.0, rect.center().y), vec2(16.0, 16.0)), P.fg_muted, P.accent_light);
+        x += 22.0;
         let mut clicked = None;
         for (k, &id) in chain.iter().enumerate().skip(start.min(chain.len() - 1)) {
-            let name = crumb_name(tree, id);
-            let w = widths[k] - 18.0;
-            let cr = Rect::from_min_size(pos2(x, rect.min.y + 4.0), vec2(w, rect.height() - 8.0));
-            let resp = ui.interact(cr, ui.scope_id().with(("crumb", k)), Sense::click());
             let last = k + 1 == chain.len();
+            // Every crumb stays inside the bar: one too long is cut, so it
+            // never covers the switch beside it. The last one is where we are.
+            let room = rect.max.x - 10.0 - x;
+            let cf = if last { semi(text::BODY) } else { f.clone() };
+            let name = widgets::fit(ui, &crumb(tree, id), &cf, room - 16.0);
+            let w = (widths[k] - 18.0).min(room);
+            if w < 24.0 {
+                break;
+            }
+            let cr = Rect::from_min_size(pos2(x, rect.min.y + 5.0), vec2(w, rect.height() - 10.0));
+            let resp = ui.interact(cr, ui.scope_id().with(("crumb", k)), if last { Sense::hover() } else { Sense::click() });
             let hover = ui.ctx().animate_bool_with_time(resp.id, resp.hovered() && !last, motion::HOVER);
             if hover > 0.0 {
-                p.rect_filled(cr, CornerRadius::same(radius::SM), widgets::with_alpha(P.bg_card_hover, hover));
+                p.rect_filled(cr, CornerRadius::same(255), widgets::with_alpha(P.glass_lit, hover));
             }
             let color = if last { P.fg } else { P.fg_muted };
-            p.text(pos2(cr.min.x + 8.0, cr.center().y), Align2::LEFT_CENTER, name, if last { semi(text::BODY) } else { f.clone() }, color);
+            p.text(pos2(cr.min.x + 8.0, cr.center().y), Align2::LEFT_CENTER, name, cf, color);
             if !last {
                 icons::chevron(&p, pos2(cr.max.x + 9.0, cr.center().y), 8.0, 0.0, P.fg_subtle);
                 if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
@@ -276,33 +349,22 @@ impl ResultView {
         clicked
     }
 
-    fn tabs(&mut self, ui: &mut Ui) {
-        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
+    fn tabs(&mut self, ui: &mut Ui, seg: Rect) {
         let p = ui.painter().clone();
-        let seg = Rect::from_min_size(row.min, vec2(220.0, 34.0));
-        p.rect_filled(seg, CornerRadius::same(radius::MD), P.bg_muted);
+        gloss::glass(&p, seg, seg.height() * 0.5, P.glass, P.glass_edge);
         let half = seg.width() / 2.0;
-        let target = if self.tab == Tab::Map { 0.0 } else { 1.0 };
-        let t_anim = ui.ctx().animate_value_with_time(ui.scope_id().with("tab-pill"), target, motion::HOVER * 1.5);
-        let pill = Rect::from_min_size(pos2(seg.min.x + 3.0 + t_anim * half, seg.min.y + 3.0), vec2(half - 6.0, seg.height() - 6.0));
-        p.rect_filled(pill, CornerRadius::same(radius::MD - 2), P.bg_elevated);
-        for (i, (tab, label)) in [(Tab::Map, t().tab_map), (Tab::Types, t().tab_ext)].into_iter().enumerate() {
+        let target = if self.tab == Tab::Bubbles { 0.0 } else { 1.0 };
+        let k = ui.ctx().animate_value_with_time(ui.scope_id().with("tab-pill"), target, motion::HOVER * 1.5);
+        let pill = Rect::from_min_size(pos2(seg.min.x + 3.0 + k * half, seg.min.y + 3.0), vec2(half - 6.0, seg.height() - 6.0));
+        widgets::glossy_pill(&p, pill, P.accent_deep, 0.0);
+        for (i, (tab, label)) in [(Tab::Bubbles, t().tab_map), (Tab::Types, t().tab_ext)].into_iter().enumerate() {
             let r = Rect::from_min_size(pos2(seg.min.x + i as f32 * half, seg.min.y), vec2(half, seg.height()));
             let resp = ui.interact(r, ui.scope_id().with(("tab", i)), Sense::click());
-            let color = if self.tab == tab { P.fg } else if resp.hovered() { P.fg_muted } else { P.fg_subtle };
+            let color = if self.tab == tab || resp.hovered() { P.fg } else { P.fg_muted };
             p.text(r.center(), Align2::CENTER_CENTER, label, semi(text::BODY), color);
             if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 self.tab = tab;
             }
         }
-        if self.tab == Tab::Map {
-            let dot = Rect::from_center_size(pos2(row.max.x - 12.0, row.center().y), vec2(16.0, 16.0));
-            let mut child = ui.new_child(UiBuilder::new().max_rect(dot));
-            widgets::info_dot(&mut child, t().map_hint);
-        }
     }
-}
-
-fn crumb_name(tree: &fatshame_scan::Tree, id: NodeId) -> String {
-    if id == tree.root() { tree.root_path().display().to_string() } else { tree.name(id).to_owned() }
 }

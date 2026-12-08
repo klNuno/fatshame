@@ -2,13 +2,14 @@
 
 use std::path::PathBuf;
 
-use egui::{CentralPanel, Frame, Ui};
+use egui::{CentralPanel, Frame, Rect, Ui, UiBuilder, pos2};
 
 use crate::Args;
 use crate::drives::{self, Drive};
 use crate::job::{Job, Outcome};
 use crate::screens::{self, result::ResultView};
-use crate::theme::PALETTE as P;
+use crate::gloss;
+use crate::screens::sidebar::{self, Sidebar};
 
 pub enum Screen {
     Home,
@@ -58,7 +59,10 @@ impl App {
     }
 
     fn start(&mut self, path: PathBuf, ctx: &egui::Context) {
-        self.screen = Screen::Scanning(Box::new(screens::scanning::State::new(Job::start(path, ctx.clone()))));
+        let expected = self.drives.iter().find(|d| d.path == path).map(|d| d.total.saturating_sub(d.free));
+        let mut job = Job::start(path, ctx.clone());
+        job.expected = expected;
+        self.screen = Screen::Scanning(Box::new(screens::scanning::State::new(job)));
     }
 
     fn act(&mut self, action: Action, ui: &Ui) {
@@ -107,13 +111,28 @@ impl App {
         }
 
         let mut action = None;
-        CentralPanel::default().frame(Frame::new().fill(P.bg)).show(ui, |ui| {
-            action = match &mut self.screen {
-                Screen::Home => screens::home::show(ui, &self.drives, self.admin, self.offer_elevate, self.home_born),
-                Screen::Scanning(state) => screens::scanning::show(ui, state),
-                Screen::Result(view) => view.show(ui),
-                Screen::Failed { path, message } => screens::scanning::failed(ui, path, message),
+        CentralPanel::default().frame(Frame::new()).show(ui, |ui| {
+            let full = ui.max_rect();
+            gloss::sky(ui.painter(), full);
+            let side = Rect::from_min_max(full.min, pos2(full.min.x + sidebar::WIDTH, full.max.y));
+            let main = Rect::from_min_max(pos2(side.max.x, full.min.y), full.max);
+            let (active, busy) = match &self.screen {
+                Screen::Home => (None, false),
+                Screen::Scanning(state) => (Some(state.job.path.as_path()), true),
+                Screen::Result(view) => (Some(view.root()), false),
+                Screen::Failed { path, .. } => (Some(path.as_path()), false),
             };
+            let bar = Sidebar { drives: &self.drives, admin: self.admin, offer_elevate: self.offer_elevate, active, busy };
+            let mut sui = ui.new_child(UiBuilder::new().max_rect(side).id_salt("sidebar"));
+            let side_action = sidebar::show(&mut sui, side, &bar);
+            let mut mui = ui.new_child(UiBuilder::new().max_rect(main).id_salt("main"));
+            let shown = match &mut self.screen {
+                Screen::Home => screens::home::show(&mut mui, &self.drives, self.admin, self.home_born),
+                Screen::Scanning(state) => screens::scanning::show(&mut mui, state),
+                Screen::Result(view) => view.show(&mut mui),
+                Screen::Failed { path, message } => screens::scanning::failed(&mut mui, path, message),
+            };
+            action = shown.or(side_action);
         });
         if let Some(action) = action {
             self.act(action, ui);

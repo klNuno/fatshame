@@ -1,14 +1,15 @@
-//! `fatshame-cli <path> [--engine auto|ntfs|mft|walk] [--threads N] [--top N] [--at SUB] [--json]`:
+//! `fatshame-cli <path> [--engine auto|ntfs|mft|walk] [--threads N] [--top N] [--at SUB] [--json] [--progress]`:
 //! scans, prints the time, the totals and the biggest children of the root;
 //! `--at SUB` lists the children of that folder of the tree instead of the
 //! root's (`Windows/System32`, matched by name); `--json` prints one JSON
-//! object of totals instead, for benchmarks.
+//! object of totals instead, for benchmarks; `--progress` prints the live
+//! counters to stderr every 50 ms while the scan runs.
 
 use std::path::PathBuf;
 
 use fatshame_scan::{peak_memory_bytes, scan, Engine, Progress, ScanOptions};
 
-const USAGE: &str = "usage: fatshame-cli <path> [--engine auto|ntfs|mft|walk] [--threads N] [--top N] [--at SUB] [--json]";
+const USAGE: &str = "usage: fatshame-cli <path> [--engine auto|ntfs|mft|walk] [--threads N] [--top N] [--at SUB] [--json] [--progress]";
 
 fn main() {
     let mut args = std::env::args().skip(1);
@@ -17,6 +18,7 @@ fn main() {
     let mut top = 20;
     let mut json = false;
     let mut at = String::new();
+    let mut live = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--engine" => {
@@ -30,6 +32,7 @@ fn main() {
             "--threads" => options.threads = args.next().and_then(|n| n.parse().ok()).unwrap_or(0),
             "--top" => top = args.next().and_then(|n| n.parse().ok()).unwrap_or(top),
             "--json" => json = true,
+            "--progress" => live = true,
             "--at" => at = args.next().unwrap_or_default(),
             "-h" | "--help" => {
                 println!("{USAGE}");
@@ -42,7 +45,26 @@ fn main() {
         eprintln!("{USAGE}");
         std::process::exit(2);
     };
-    let result = match scan(&root, &options, &Progress::default()) {
+    let progress = Progress::default();
+    let clock = std::time::Instant::now();
+    let done = std::sync::atomic::AtomicBool::new(false);
+    let result = std::thread::scope(|s| {
+        if live {
+            s.spawn(|| {
+                use std::sync::atomic::Ordering::Relaxed;
+                while !done.load(Relaxed) {
+                    let (f, d, b) = (progress.files.load(Relaxed), progress.dirs.load(Relaxed), progress.bytes.load(Relaxed));
+                    let done = progress.fraction().map_or(String::from("?"), |x| format!("{:.1}%", x * 100.0));
+                    eprintln!("{:>6} ms files={f} dirs={d} bytes={b} done={done}", clock.elapsed().as_millis());
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            });
+        }
+        let result = scan(&root, &options, &progress);
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        result
+    });
+    let result = match result {
         Ok(result) => result,
         Err(e) => {
             eprintln!("{e}");

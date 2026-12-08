@@ -6,32 +6,6 @@
 use egui::epaint::{PathShape, PathStroke};
 use egui::{pos2, vec2, Color32, CornerRadius, Painter, Pos2, Rect, Stroke, StrokeKind};
 
-/// A folder: a tab and a body, filled.
-pub fn folder(p: &Painter, rect: Rect, color: Color32) {
-    let s = rect.width().min(rect.height());
-    let r = Rect::from_center_size(rect.center(), vec2(s, s * 0.8));
-    let tab = Rect::from_min_size(r.min, vec2(r.width() * 0.45, r.height() * 0.3));
-    let dim = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 200);
-    p.rect_filled(tab, CornerRadius::same(1), dim);
-    let body = Rect::from_min_max(pos2(r.min.x, r.min.y + r.height() * 0.18), r.max);
-    p.rect_filled(body, CornerRadius::same(2), color);
-}
-
-/// A file: a sheet with a folded corner.
-pub fn file(p: &Painter, rect: Rect, color: Color32) {
-    let s = rect.width().min(rect.height());
-    let r = Rect::from_center_size(rect.center(), vec2(s * 0.72, s * 0.9));
-    let fold = r.width() * 0.32;
-    let pts = vec![
-        r.min,
-        pos2(r.max.x - fold, r.min.y),
-        pos2(r.max.x, r.min.y + fold),
-        r.max,
-        pos2(r.min.x, r.max.y),
-    ];
-    p.add(PathShape::convex_polygon(pts, color, Stroke::NONE));
-}
-
 /// A chevron pointing right, or down when `open` (0..1 animates between).
 pub fn chevron(p: &Painter, center: Pos2, size: f32, open: f32, color: Color32) {
     let a = open * std::f32::consts::FRAC_PI_2;
@@ -137,6 +111,23 @@ pub fn shield(p: &Painter, rect: Rect, color: Color32) {
         color,
         Stroke::NONE,
     ));
+}
+
+/// A padlock: a shackle over a filled body.
+pub fn lock(p: &Painter, rect: Rect, color: Color32) {
+    let s = rect.width().min(rect.height());
+    let o = rect.center() - vec2(s, s) * 0.5;
+    let at = |x: f32, y: f32| o + vec2(x, y) * s;
+    let arc: Vec<Pos2> = (0..=12)
+        .map(|i| {
+            let a = std::f32::consts::PI * (1.0 + i as f32 / 12.0);
+            at(0.5 + 0.24 * a.cos(), 0.36 + 0.26 * a.sin())
+        })
+        .collect();
+    p.line_segment([at(0.26, 0.36), at(0.26, 0.5)], Stroke::new(1.6, color));
+    p.line_segment([at(0.74, 0.36), at(0.74, 0.5)], Stroke::new(1.6, color));
+    p.add(PathShape::line(arc, PathStroke::new(1.6, color)));
+    p.rect_filled(Rect::from_min_max(at(0.14, 0.46), at(0.86, 0.96)), CornerRadius::same(2), color);
 }
 
 pub fn info(p: &Painter, rect: Rect, color: Color32) {
