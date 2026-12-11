@@ -23,10 +23,64 @@ pub fn reveal(path: &Path, is_dir: bool) {
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        let target = if is_dir { path } else { path.parent().unwrap_or(path) };
-        let _ = Command::new("xdg-open").arg(target).spawn();
+        // The file manager's D-Bus interface selects the item in its
+        // folder (Nautilus, Dolphin, Nemo, Thunar and others answer it);
+        // without one, the folder opens. On a thread: the call waits for
+        // the bus.
+        let path = path.to_path_buf();
+        std::thread::spawn(move || {
+            let shown = Command::new("dbus-send")
+                .args([
+                    "--session",
+                    "--print-reply",
+                    "--dest=org.freedesktop.FileManager1",
+                    "--type=method_call",
+                    "/org/freedesktop/FileManager1",
+                    "org.freedesktop.FileManager1.ShowItems",
+                ])
+                .arg(format!("array:string:{}", file_uri(&path)))
+                .arg("string:")
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success());
+            if !shown {
+                let target = if is_dir { path.as_path() } else { path.parent().unwrap_or(&path) };
+                let _ = Command::new("xdg-open").arg(target).spawn();
+            }
+        });
     }
 }
+
+/// A `file://` URI for an absolute path, its bytes percent-encoded except
+/// the unreserved ones and `/`. A comma would split dbus-send's array.
+#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
+fn file_uri(path: &Path) -> String {
+    #[cfg(unix)]
+    let bytes = std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str()).to_vec();
+    #[cfg(not(unix))]
+    let bytes = path.to_string_lossy().into_owned().into_bytes();
+    let mut out = String::from("file://");
+    for b in bytes {
+        if b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// Opens System Settings on Privacy & Security > Full Disk Access.
+#[cfg(target_os = "macos")]
+pub fn open_full_disk_access() {
+    let _ = Command::new("open")
+        .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")
+        .spawn();
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn open_full_disk_access() {}
 
 /// Puts a path on the clipboard: on Windows as its own UTF-16, so a name
 /// that is not valid Unicode pastes as the file system holds it; as text
@@ -175,7 +229,13 @@ fn quote(arg: &[u16]) -> Vec<u16> {
 
 #[cfg(test)]
 mod tests {
-    use super::{command_line, explorer_exe, quote};
+    use super::{command_line, explorer_exe, file_uri, quote};
+
+    #[test]
+    fn file_uris_escape_what_a_uri_or_dbus_send_would_split() {
+        let uri = file_uri(std::path::Path::new("/home/me/My Files,v2/été.txt"));
+        assert_eq!(uri, "file:///home/me/My%20Files%2Cv2/%C3%A9t%C3%A9.txt");
+    }
 
     fn q(s: &str) -> String {
         String::from_utf16(&quote(&s.encode_utf16().collect::<Vec<_>>())).unwrap()

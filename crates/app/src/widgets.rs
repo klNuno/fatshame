@@ -16,16 +16,9 @@ pub fn semi(size: f32) -> FontId {
     FontId::new(size, fonts::semibold())
 }
 
-/// Big text in the semibold face. Where that face is egui's light one
-/// (every OS but Windows), a second pass a fraction of a point to the right
-/// gives it weight.
+/// Big text in the semibold face.
 pub fn heavy(p: &Painter, pos: Pos2, align: Align2, s: &str, size: f32, color: Color32) -> Rect {
-    let r = p.text(pos, align, s, semi(size), color);
-    if !cfg!(windows) {
-        let k = (size / 40.0).clamp(0.4, 1.4);
-        p.text(pos + vec2(k, 0.0), align, s, semi(size), color);
-    }
-    r
+    p.text(pos, align, s, semi(size), color)
 }
 
 /// Heavy text on colour: a soft shadow first, so it reads on any bubble.

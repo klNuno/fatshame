@@ -1,0 +1,14 @@
+#!/bin/sh
+# Installs fatshame for the current user: the binary in ~/.local/bin, a menu
+# entry and its icon. `PREFIX=/usr/local sudo ./install.sh` installs it for
+# every user instead.
+#   ./install.sh [path/to/fatshame]
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+bin=${1:-$here/../../target/release/fatshame}
+prefix=${PREFIX:-$HOME/.local}
+install -Dm755 "$bin" "$prefix/bin/fatshame"
+install -Dm644 "$here/fatshame.desktop" "$prefix/share/applications/fatshame.desktop"
+install -Dm644 "$here/../../crates/app/assets/icon-256.png" "$prefix/share/icons/hicolor/256x256/apps/fatshame.png"
+command -v update-desktop-database >/dev/null && update-desktop-database "$prefix/share/applications" || true
+echo "installed in $prefix"

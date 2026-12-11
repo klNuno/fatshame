@@ -6,6 +6,18 @@
 //! X11). No GPU driver is loaded, so it runs on VMs, over RDP and on old
 //! PCs. A frame is drawn only on input, on an animation or when the scan
 //! thread asks for one: idle, the process sleeps.
+//!
+//! The app draws its own title bar ([`crate::screens::titlebar`]): Windows
+//! and Linux windows have no system frame ([`frame`] and [`edges`] give them
+//! back their resize edges), macOS keeps its traffic lights over the bar.
+
+mod caption;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod edges;
+#[cfg(windows)]
+mod frame;
+
+pub use caption::set as set_caption;
 
 use std::num::NonZeroU32;
 use std::rc::Rc;
@@ -31,6 +43,35 @@ enum UserEvent {
 
 pub type Init = Box<dyn FnOnce(&egui::Context) -> App>;
 
+/// The window without a system title bar: borderless on Windows and Linux,
+/// on macOS the native traffic lights over the content, under a
+/// transparent title bar with no title.
+pub fn chrome(builder: egui::ViewportBuilder) -> egui::ViewportBuilder {
+    if cfg!(target_os = "macos") {
+        builder.with_decorations(true).with_fullsize_content_view(true).with_titlebar_shown(false).with_title_shown(false)
+    } else {
+        builder.with_decorations(false)
+    }
+}
+
+/// The system draws the window's edge: macOS, and Windows 11 with its
+/// shadow. Elsewhere the app draws a line around it.
+pub fn system_edge() -> bool {
+    #[cfg(windows)]
+    return frame::shadow();
+    #[cfg(not(windows))]
+    cfg!(target_os = "macos")
+}
+
+/// The pointer is on the maximize button while Windows owns it (Snap
+/// Layouts): egui sees no pointer there, so the title bar asks here.
+pub fn maximize_hover() -> bool {
+    #[cfg(windows)]
+    return frame::maximize_hover();
+    #[cfg(not(windows))]
+    false
+}
+
 pub fn run(viewport: egui::ViewportBuilder, init: Init) -> Result<(), String> {
     let event_loop = EventLoop::<UserEvent>::with_user_event().build().map_err(|e| e.to_string())?;
     let ctx = egui::Context::default();
@@ -40,7 +81,7 @@ pub fn run(viewport: egui::ViewportBuilder, init: Init) -> Result<(), String> {
             let _ = proxy.send_event(UserEvent::Repaint(Instant::now() + info.delay));
         }
     });
-    let mut runner = Runner { ctx, viewport, init: Some(init), live: None, next: None, last: None, error: None };
+    let mut runner = Runner { ctx, viewport, init: Some(init), live: None, next: None, last: None, error: None, quit: false };
     event_loop.run_app(&mut runner).map_err(|e| e.to_string())?;
     match runner.error {
         Some(e) => Err(e),
@@ -61,6 +102,11 @@ struct Live {
     actions: Vec<egui_winit::ActionRequested>,
     /// The next present copies the whole canvas, not only the changed tiles.
     full: bool,
+    /// The pointer, in physical pixels, and the resize edge under it.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    pointer: Option<(f64, f64)>,
+    #[cfg(all(unix, not(target_os = "macos")))]
+    edge: Option<winit::window::ResizeDirection>,
 }
 
 struct Runner {
@@ -72,6 +118,8 @@ struct Runner {
     next: Option<Instant>,
     last: Option<Instant>,
     error: Option<String>,
+    /// The title bar's close button was pressed.
+    quit: bool,
 }
 
 impl Runner {
@@ -90,6 +138,15 @@ impl Runner {
             let (screen, size) = (monitor.size(), window.outer_size());
             if size.width >= screen.width || size.height + 48 >= screen.height {
                 window.set_maximized(true);
+            }
+        }
+        #[cfg(windows)]
+        {
+            use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            if let Ok(handle) = window.window_handle()
+                && let RawWindowHandle::Win32(h) = handle.as_raw()
+            {
+                frame::install(h.hwnd.get() as windows_sys::Win32::Foundation::HWND, &self.ctx);
             }
         }
         let window = Rc::new(window);
@@ -118,6 +175,10 @@ impl Runner {
             textures: Default::default(),
             actions: Vec::new(),
             full: true,
+            #[cfg(all(unix, not(target_os = "macos")))]
+            pointer: None,
+            #[cfg(all(unix, not(target_os = "macos")))]
+            edge: None,
         });
         self.repaint_at(Instant::now());
         Ok(())
@@ -134,6 +195,14 @@ impl Runner {
         live.info.events.clear();
         let app = &mut live.app;
         let mut out = ctx.run_ui(raw, |ui| app.frame(ui));
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if let Some(edge) = live.edge {
+            out.platform_output.cursor_icon = edges::cursor(edge);
+        }
+        #[cfg(windows)]
+        if frame::take_content_lost() {
+            live.full = true;
+        }
         live.state.handle_platform_output(&live.window, out.platform_output);
         live.textures.append(out.textures_delta);
         let commands = out.viewport_output.remove(&ViewportId::ROOT).map(|v| v.commands).unwrap_or_default();
@@ -177,6 +246,9 @@ impl Runner {
         }
         egui_winit::process_viewport_commands(&ctx, &mut live.info, commands, &live.window, &mut live.actions);
         live.actions.clear();
+        if live.info.events.iter().any(|e| matches!(e, egui::ViewportEvent::Close)) {
+            self.quit = true;
+        }
     }
 }
 
@@ -206,12 +278,19 @@ impl ApplicationHandler<UserEvent> for Runner {
             WindowEvent::RedrawRequested => {
                 self.next = None;
                 self.paint();
+                if self.quit {
+                    event_loop.exit();
+                }
                 return;
             }
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } | WindowEvent::Occluded(false) => {
                 live.full = true;
             }
             _ => {}
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if edge_event(live, &event) {
+            return;
         }
         let response = live.state.on_window_event(&live.window, &event);
         if response.repaint || live.full {
@@ -242,4 +321,42 @@ impl ApplicationHandler<UserEvent> for Runner {
             live.textures.clear();
         }
     }
+}
+
+/// The resize edge under the pointer, when the window can be resized and
+/// the pointer is not on a caption button.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn resize_edge(live: &Live) -> Option<winit::window::ResizeDirection> {
+    let window = &live.window;
+    let pointer = live.pointer?;
+    if window.is_maximized() || window.fullscreen().is_some() || !window.is_resizable() || caption::on_buttons(pointer) {
+        return None;
+    }
+    let size = window.inner_size();
+    edges::hit(pointer, (f64::from(size.width), f64::from(size.height)), edges::BAND * window.scale_factor())
+}
+
+/// Tracks the pointer for the resize edges and hands a press on one to the
+/// window manager's interactive resize. True when egui must not see the
+/// event.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn edge_event(live: &mut Live, event: &WindowEvent) -> bool {
+    use winit::event::{ElementState, MouseButton};
+    match event {
+        WindowEvent::CursorMoved { position, .. } => live.pointer = Some((position.x, position.y)),
+        WindowEvent::CursorLeft { .. } => live.pointer = None,
+        WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
+            if let Some(edge) = resize_edge(live) {
+                return live.window.drag_resize_window(edge).is_ok();
+            }
+        }
+        _ => {}
+    }
+    let edge = resize_edge(live);
+    if edge != live.edge {
+        // The cursor changes on the next frame.
+        live.edge = edge;
+        live.window.request_redraw();
+    }
+    false
 }

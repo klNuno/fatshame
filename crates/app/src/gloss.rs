@@ -349,12 +349,14 @@ mod band_tests {
         let ctx = egui::Context::default();
         let mut raw = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(w, h))), ..Default::default() };
         raw.viewports.insert(ViewportId::ROOT, ViewportInfo { native_pixels_per_point: Some(ppp), ..Default::default() });
-        let out = ctx.run_ui(raw, paint);
+        let mut out = ctx.run_ui(raw, paint);
         let prims = ctx.tessellate(out.shapes, out.pixels_per_point);
         let (pw, ph) = ((w * ppp).round() as usize, (h * ppp).round() as usize);
         let mut pixels = vec![[0u8; 4]; pw * ph];
         let mut render = EguiSoftwareRender::new(ColorFieldOrder::Rgba).with_caching(caching);
         render.render(&mut BufferMutRef::new(&mut pixels, pw, ph), &prims, &out.textures_delta, out.pixels_per_point);
+        // Applied above; epaint asserts in debug builds that none is dropped.
+        out.textures_delta.clear();
         (pixels, pw)
     }
 

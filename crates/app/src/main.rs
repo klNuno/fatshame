@@ -33,6 +33,8 @@ pub struct Args {
     pub tab: Option<String>,
     /// Shows the "restart as administrator" offer on any OS, for captures.
     pub show_elevate: bool,
+    /// `--chrome mac|caption`: the title bar of another OS, for captures.
+    pub chrome: Option<screens::titlebar::Chrome>,
     #[cfg(feature = "shot")]
     pub shot: Option<shot::Shot>,
 }
@@ -50,6 +52,14 @@ fn parse_args() -> Args {
             Some("--zoom") => args.zoom = value(),
             Some("--tab") => args.tab = value(),
             Some("--show-elevate") => args.show_elevate = true,
+            Some("--chrome") => {
+                use screens::titlebar::Chrome;
+                args.chrome = value().and_then(|v| match v.as_str() {
+                    "mac" => Some(Chrome::Mac),
+                    "caption" => Some(Chrome::Caption),
+                    _ => None,
+                });
+            }
             #[cfg(feature = "shot")]
             Some(flag @ ("--shot" | "--size" | "--ppp" | "--wait" | "--hover" | "--click" | "--sweep")) => {
                 let flag = flag.to_string();
@@ -96,7 +106,7 @@ fn main() {
         }
         return;
     }
-    let viewport = egui::ViewportBuilder::default()
+    let viewport = window::chrome(egui::ViewportBuilder::default())
         .with_title("fatshame")
         .with_app_id("fatshame")
         .with_inner_size([1280.0, 800.0])

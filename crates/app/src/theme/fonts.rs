@@ -1,6 +1,8 @@
 //! Fonts: Segoe UI read from the system on Windows (no bundled fonts there),
-//! egui's own fonts elsewhere. A named `semibold` family carries headings and
-//! numbers; it falls back to the body face where no semibold file exists.
+//! Inter bundled on macOS and Linux (SIL Open Font License, `assets/fonts`),
+//! egui's own fonts behind both for symbols and emoji. A named `semibold`
+//! family carries headings and numbers; it falls back to the body face where
+//! no semibold file exists.
 
 use egui::{FontDefinitions, FontFamily};
 
@@ -43,6 +45,12 @@ fn load_system(defs: &mut FontDefinitions) {
 }
 
 #[cfg(not(windows))]
-fn load_system(_defs: &mut FontDefinitions) {
-    // egui's default fonts are already in `defs`.
+fn load_system(defs: &mut FontDefinitions) {
+    // First in each family, egui's default fonts after them.
+    let mut add = |key: &str, bytes: &'static [u8], family: FontFamily| {
+        defs.font_data.insert(key.into(), egui::FontData::from_static(bytes).into());
+        defs.families.entry(family).or_default().insert(0, key.into());
+    };
+    add("inter-semibold", include_bytes!("../../assets/fonts/Inter-SemiBold.ttf"), semibold());
+    add("inter", include_bytes!("../../assets/fonts/Inter-Regular.ttf"), FontFamily::Proportional);
 }
