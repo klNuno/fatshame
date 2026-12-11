@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Drives the real window on an X server with a window manager: caption
 # buttons, title bar drag and double click, edge resize, close. Captures go
-# to OUT. Needs Xvfb, openbox, xdotool, xprop and ImageMagick.
+# to OUT. Needs Xvfb, openbox, xdotool, xprop, ImageMagick and libxkbcommon-x11.
 #   window-linux.sh path/to/fatshame OUT
 set -euo pipefail
 app=$1
@@ -15,7 +15,8 @@ sleep 2
 
 "$app" --demo 300000 --lang en &
 pid=$!
-wid=$(xdotool search --sync --onlyvisible --name '^fatshame$' | head -1)
+wid=$(timeout 30 xdotool search --sync --onlyvisible --name '^fatshame$' | head -1) || true
+[ -n "$wid" ] || { echo "FAIL: no window"; exit 1; }
 sleep 3
 
 fail() { echo "FAIL: $*"; import -window root "$out/failed.png" || true; exit 1; }

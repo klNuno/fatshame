@@ -49,14 +49,14 @@ function Button($which) {
     $x = switch ($which) { 'close' { $c.W - $m - 26 } 'maximize' { $c.W - $m - 68 } 'minimize' { $c.W - $m - 100 } }
     @(($c.X + $x), ($c.Y + 12))
 }
-function Move($x, $y) { [W]::SetCursorPos($x, $y) | Out-Null; Start-Sleep -Milliseconds 150 }
+function PointAt($x, $y) { [W]::SetCursorPos($x, $y) | Out-Null; Start-Sleep -Milliseconds 150 }
 function Down { [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero) }
 function Up { [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero) }
-function Click($at) { Move $at[0] $at[1]; Down; Start-Sleep -Milliseconds 60; Up; Start-Sleep -Milliseconds 1500 }
-function DoubleClick($x, $y) { Move $x $y; Down; Up; Start-Sleep -Milliseconds 80; Down; Up; Start-Sleep -Milliseconds 1500 }
+function Click($at) { PointAt $at[0] $at[1]; Down; Start-Sleep -Milliseconds 60; Up; Start-Sleep -Milliseconds 1500 }
+function DoubleClick($x, $y) { PointAt $x $y; Down; Up; Start-Sleep -Milliseconds 80; Down; Up; Start-Sleep -Milliseconds 1500 }
 function Drag($x, $y, $dx, $dy) {
-    Move $x $y; Down; Start-Sleep -Milliseconds 300
-    foreach ($i in 1..10) { Move ($x + $dx * $i / 10) ($y + $dy * $i / 10) }
+    PointAt $x $y; Down; Start-Sleep -Milliseconds 300
+    foreach ($i in 1..10) { PointAt ($x + $dx * $i / 10) ($y + $dy * $i / 10) }
     Start-Sleep -Milliseconds 300; Up; Start-Sleep -Milliseconds 1500
 }
 
@@ -82,8 +82,8 @@ $c = Client
 Write-Host "screen $([W]::GetSystemMetrics(0))x$([W]::GetSystemMetrics(1)), client $($c.W)x$($c.H) at $($c.X),$($c.Y)"
 Shot 'start'
 
-$b = Button 'maximize'; Move $b[0] $b[1]; Start-Sleep -Seconds 1; Shot 'hover-maximize'
-$b = Button 'close'; Move $b[0] $b[1]; Start-Sleep -Seconds 1; Shot 'hover-close'
+$b = Button 'maximize'; PointAt $b[0] $b[1]; Start-Sleep -Seconds 1; Shot 'hover-maximize'
+$b = Button 'close'; PointAt $b[0] $b[1]; Start-Sleep -Seconds 1; Shot 'hover-close'
 
 Click (Button 'maximize')
 if (-not [W]::IsZoomed($script:hwnd)) { Fail 'the maximize button did not maximize' }
