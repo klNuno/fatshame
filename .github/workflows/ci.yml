@@ -61,6 +61,8 @@ jobs:
           brew install cliclick
           packaging/macos/bundle.sh target/release/fatshame dist
           .github/scripts/window-macos.sh dist/fatshame.app window
+          # An artifact drops the executable bit: ship the bundle zipped.
+          ditto -c -k --keepParent dist/fatshame.app fatshame-macos.zip
       - name: Scan the boot disk through its firmlinks (macOS)
         if: runner.os == 'macOS'
         run: |
@@ -78,4 +80,4 @@ jobs:
         if: runner.os == 'macOS'
         with:
           name: fatshame-macos-app
-          path: dist
+          path: fatshame-macos.zip

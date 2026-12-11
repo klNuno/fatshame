@@ -26,8 +26,8 @@ pub fn reveal(path: &Path, is_dir: bool) {
         // The file manager's D-Bus interface selects the item in its
         // folder (Nautilus, Dolphin, Nemo, Thunar and others answer it);
         // without one, the folder opens. On a thread: the call waits for
-        // the bus.
-        let path = path.to_path_buf();
+        // the bus. A URI needs an absolute path (`--scan docs`).
+        let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
         std::thread::spawn(move || {
             let shown = Command::new("dbus-send")
                 .args([

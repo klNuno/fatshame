@@ -23,18 +23,21 @@ pub struct Context {
 
 /// macOS splits the boot disk in two volumes: the read-only system one at
 /// `/` and the data one at `/System/Volumes/Data`, whose folders (`/Users`,
-/// `/Applications`, `/private/var`) show up under `/` through firmlinks. A
-/// scan of `/` enters both and skips the data volume's own mount point, so
-/// nothing counts twice.
+/// `/Applications`, `/private`) show up under `/` through the firmlinks
+/// that `/usr/share/firmlinks` lists. A scan of `/` enters both volumes and
+/// the data mount too, for what only it holds (the Spotlight index, the
+/// FSEvents log), but not the firmlinks' targets in it: nothing counts
+/// twice.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 struct Joined {
     devs: [u64; 2],
-    mount: PathBuf,
+    /// The firmlinks' targets under the data mount.
+    targets: HashSet<PathBuf>,
 }
 
 impl Joined {
     /// Where the data volume is mounted under `/`.
-    #[cfg(target_os = "macos")]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     const MOUNT: &'static str = "/System/Volumes/Data";
 
     /// The pair for a scan of `root`: only `/`, and only when the data
@@ -45,13 +48,25 @@ impl Joined {
             return None;
         }
         let data = std::fs::metadata(Self::MOUNT).ok()?.dev();
-        (data != root_dev).then(|| Self { devs: [root_dev, data], mount: PathBuf::from(Self::MOUNT) })
+        let list = std::fs::read_to_string("/usr/share/firmlinks").unwrap_or_default();
+        (data != root_dev).then(|| Self { devs: [root_dev, data], targets: Self::targets(&list) })
+    }
+
+    /// The targets of `/usr/share/firmlinks` lines (`/Users<TAB>Users`), as
+    /// paths under the data mount.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    fn targets(list: &str) -> HashSet<PathBuf> {
+        list.lines()
+            .filter_map(|line| line.split('\t').nth(1))
+            .map(|target| Path::new(Self::MOUNT).join(target.trim()))
+            .collect()
     }
 
     /// True when the folder at `path`, on device `to`, is entered from a
     /// folder on device `from`.
     fn enters(&self, from: u64, to: u64, path: &Path) -> bool {
-        self.devs.contains(&from) && self.devs.contains(&to) && path != self.mount
+        let joined = from == to || (self.devs.contains(&from) && self.devs.contains(&to));
+        joined && !self.targets.contains(path)
     }
 }
 
@@ -106,7 +121,11 @@ pub fn read_dir(ctx: &Context, job: &Job, local: &mut Local, found: &mut Vec<Job
             entry.flags |= flags::DIR;
             let path = job.path.join(&os_name);
             let dev = meta.dev();
-            if dev != job.dev && !ctx.joined.as_ref().is_some_and(|j| j.enters(job.dev, dev, &path)) {
+            let enters = match &ctx.joined {
+                Some(joined) => joined.enters(job.dev, dev, &path),
+                None => dev == job.dev,
+            };
+            if !enters {
                 // A mount point: another file system, listed and not entered.
                 entry.flags |= flags::REPARSE;
                 local.push_os(job.node, &os_name, entry);
@@ -134,15 +153,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_two_halves_of_a_mac_boot_disk_join_but_not_through_the_data_mount() {
-        let joined = Joined { devs: [1, 2], mount: PathBuf::from("/System/Volumes/Data") };
+    fn the_two_halves_of_a_mac_boot_disk_join_and_firmlinks_count_once() {
+        let joined = Joined {
+            devs: [1, 2],
+            targets: Joined::targets("/Users\tUsers\n/usr/local\tusr/local\n/System/Library/Caches\tSystem/Library/Caches\n"),
+        };
         // `/Users` is a firmlink onto the data volume.
         assert!(joined.enters(1, 2, Path::new("/Users")));
         assert!(joined.enters(2, 1, Path::new("/Users/me/back")));
-        // The data volume's own mount would count it twice.
-        assert!(!joined.enters(1, 2, Path::new("/System/Volumes/Data")));
-        // Any other volume stays a mount point.
+        // The data mount holds what no firmlink reaches, the Spotlight index.
+        assert!(joined.enters(1, 2, Path::new("/System/Volumes/Data")));
+        assert!(joined.enters(2, 2, Path::new("/System/Volumes/Data/.Spotlight-V100")));
+        assert!(joined.enters(2, 2, Path::new("/System/Volumes/Data/usr")));
+        // The firmlinks' targets there were counted under `/`.
+        assert!(!joined.enters(2, 2, Path::new("/System/Volumes/Data/Users")));
+        assert!(!joined.enters(2, 2, Path::new("/System/Volumes/Data/usr/local")));
+        assert!(!joined.enters(2, 2, Path::new("/System/Volumes/Data/System/Library/Caches")));
+        // Any other volume stays a mount point; inside it, folders are entered.
         assert!(!joined.enters(1, 3, Path::new("/Volumes/Backup")));
-        assert!(!joined.enters(3, 1, Path::new("/Volumes/Backup/x")));
+        assert!(joined.enters(3, 3, Path::new("/Volumes/Backup/x")));
     }
 }

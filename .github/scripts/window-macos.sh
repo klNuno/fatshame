@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Opens the app bundle, captures it with the system's traffic lights over
 # the title bar, double clicks the bar (zoom) and closes it with the red
-# light. Moving and clicking need Accessibility access: without it, the
-# script only captures. Captures go to OUT.
+# light. Clicking needs Accessibility access for the shell. Captures go to
+# OUT.
 #   window-macos.sh path/to/fatshame.app OUT
 set -euo pipefail
 app=$1
@@ -22,11 +22,7 @@ bounds() {
 fail() { echo "FAIL: $*"; screencapture -x "$out/failed.png" || true; kill "$pid" 2>/dev/null || true; exit 1; }
 
 before=$(bounds) || before=
-if [ -z "$before" ]; then
-    echo "no Accessibility access: captured only"
-    kill "$pid"
-    exit 0
-fi
+[ -n "$before" ] || fail "no Accessibility access: the bar and the red light cannot be clicked"
 echo "window (x,y,w,h): $before"
 IFS=, read -r x y w h <<<"$before"
 

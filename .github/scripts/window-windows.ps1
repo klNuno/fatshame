@@ -68,8 +68,14 @@ foreach ($i in 1..100) {
     Start-Sleep -Milliseconds 100
 }
 if ($script:hwnd -eq [IntPtr]::Zero) { Fail 'no window' }
-# A known place and size whatever the runner's screen.
-[W]::SetWindowPos($script:hwnd, [IntPtr]::Zero, 40, 40, 1000, 680, 0x0004) | Out-Null
+# A known place and size that fits the runner's screen (1024x768 by
+# default, where the app opens maximized): restore it first.
+[W]::ShowWindow($script:hwnd, 9) | Out-Null
+Start-Sleep -Milliseconds 500
+$sw = [W]::GetSystemMetrics(16); $sh = [W]::GetSystemMetrics(17)
+[W]::SetWindowPos($script:hwnd, [IntPtr]::Zero, 40, 40, [Math]::Min(1000, $sw - 120), [Math]::Min(680, $sh - 140), 0x0004) | Out-Null
+Start-Sleep -Milliseconds 500
+if ([W]::IsZoomed($script:hwnd)) { Fail 'the window stayed maximized after a restore' }
 [W]::SetForegroundWindow($script:hwnd) | Out-Null
 Start-Sleep -Seconds 3
 $c = Client

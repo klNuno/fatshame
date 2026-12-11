@@ -76,6 +76,7 @@ xdotool mousemove $((X + 400)) $((Y + 18)) click --repeat 2 --delay 120 1
 sleep 1.5
 maximized || fail "a double click on the title bar did not maximize"
 echo "double click maximized"
+geo
 xdotool mousemove $((X + 400)) $((Y + 18)) click --repeat 2 --delay 120 1
 sleep 1.5
 maximized && fail "a second double click did not restore"
