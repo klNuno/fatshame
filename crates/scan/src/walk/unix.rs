@@ -40,8 +40,9 @@ impl Joined {
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     const MOUNT: &'static str = "/System/Volumes/Data";
 
-    /// The pair for a scan of `root`: only `/`, and only when the data
-    /// volume is a separate device.
+    /// The pair for a scan of `root`: only `/`, on a system with a data
+    /// mount. Both volumes can report the same device (seen on a GitHub
+    /// macOS runner), so the pruning cannot wait for a device change.
     #[cfg(target_os = "macos")]
     fn of(root: &Path, root_dev: u64) -> Option<Self> {
         if root != Path::new("/") {
@@ -49,7 +50,7 @@ impl Joined {
         }
         let data = std::fs::metadata(Self::MOUNT).ok()?.dev();
         let list = std::fs::read_to_string("/usr/share/firmlinks").unwrap_or_default();
-        (data != root_dev).then(|| Self { devs: [root_dev, data], targets: Self::targets(&list) })
+        Some(Self { devs: [root_dev, data], targets: Self::targets(&list) })
     }
 
     /// The targets of `/usr/share/firmlinks` lines (`/Users<TAB>Users`), as
@@ -170,6 +171,11 @@ mod tests {
         assert!(!joined.enters(2, 2, Path::new("/System/Volumes/Data/Users")));
         assert!(!joined.enters(2, 2, Path::new("/System/Volumes/Data/usr/local")));
         assert!(!joined.enters(2, 2, Path::new("/System/Volumes/Data/System/Library/Caches")));
+        // Volumes that report one device still prune the targets.
+        let same = Joined { devs: [1, 1], ..joined };
+        assert!(same.enters(1, 1, Path::new("/System/Volumes/Data")));
+        assert!(!same.enters(1, 1, Path::new("/System/Volumes/Data/Users")));
+        let joined = Joined { devs: [1, 2], targets: same.targets };
         // Any other volume stays a mount point; inside it, folders are entered.
         assert!(!joined.enters(1, 3, Path::new("/Volumes/Backup")));
         assert!(joined.enters(3, 3, Path::new("/Volumes/Backup/x")));
