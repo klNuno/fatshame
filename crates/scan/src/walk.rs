@@ -550,17 +550,20 @@ mod tests {
 
     #[test]
     fn names_that_are_not_unicode_keep_a_path_that_opens() {
-        use std::ffi::OsStr;
         use std::os::unix::ffi::OsStrExt;
-        let dir = TempDir::new("raw");
-        let bad = OsStr::from_bytes(b"bad\xff name");
-        std::fs::create_dir(dir.0.join(bad)).unwrap();
-        std::fs::write(dir.0.join(bad).join("in.txt"), b"abc").unwrap();
-        let result = walk(&dir.0, 2);
-        let t = &result.tree;
-        let folder = find(t, 0, "bad\u{fffd} name");
-        assert_eq!(t.path(folder), dir.0.join(bad));
-        assert_eq!(std::fs::read(t.path(find(t, folder, "in.txt"))).unwrap(), b"abc");
+        // APFS refuses a name that is not UTF-8: macOS never lists one.
+        #[cfg(not(target_os = "macos"))]
+        {
+            let dir = TempDir::new("raw");
+            let bad = std::ffi::OsStr::from_bytes(b"bad\xff name");
+            std::fs::create_dir(dir.0.join(bad)).unwrap();
+            std::fs::write(dir.0.join(bad).join("in.txt"), b"abc").unwrap();
+            let result = walk(&dir.0, 2);
+            let t = &result.tree;
+            let folder = find(t, 0, "bad\u{fffd} name");
+            assert_eq!(t.path(folder), dir.0.join(bad));
+            assert_eq!(std::fs::read(t.path(find(t, folder, "in.txt"))).unwrap(), b"abc");
+        }
 
         // A UTF-16 listing (Windows) with a lone surrogate, as merged.
         let mut local = Local::new(0);
