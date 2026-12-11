@@ -71,6 +71,7 @@ jobs:
         # data volume alone finds, plus the system volume's few GB.
         run: |
           df -k / /System/Volumes/Data
+          ls -l /usr/share/firmlinks && cat -A /usr/share/firmlinks | head -40 || true
           target/release/fatshame-cli /System/Volumes/Data --top 15 | tee data.txt
           target/release/fatshame-cli / --top 15 | tee root.txt
           sudo du -skx /System/Volumes/Data 2>/dev/null | tail -1 || true
