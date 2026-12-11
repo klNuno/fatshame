@@ -71,9 +71,9 @@ jobs:
         # data volume alone finds, plus the system volume's few GB.
         run: |
           df -k / /System/Volumes/Data
-          cat -et /usr/share/firmlinks || true
+          mount
           target/release/fatshame-cli /System/Volumes/Data --top 15 | tee data.txt
-          target/release/fatshame-cli / --top 15 | tee root.txt
+          target/release/fatshame-cli / --top 25 --at System/Volumes/Data | tee root.txt
           sudo du -skx /System/Volumes/Data 2>/dev/null | tail -1 || true
           system=$(df -k / | awk 'NR == 2 { print $3 * 1024 }')
           python3 - "$system" <<'PY'
