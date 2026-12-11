@@ -1,0 +1,95 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  check:
+    name: Check (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --workspace --all-targets
+      - run: cargo clippy -p fatshame --features shot --all-targets
+      - run: cargo test --workspace
+      - run: cargo test -p fatshame --features shot
+
+  window:
+    name: Window (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --workspace
+      - name: Drive the window (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb openbox xdotool x11-utils imagemagick libxkbcommon-x11-0
+          .github/scripts/window-linux.sh target/release/fatshame window
+      - name: Drive the window (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: .github/scripts/window-windows.ps1 target\release\fatshame.exe window
+      - name: Bundle and open the app (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install cliclick
+          packaging/macos/bundle.sh target/release/fatshame dist
+          .github/scripts/window-macos.sh dist/fatshame.app window
+          # An artifact drops the executable bit: ship the bundle zipped.
+          ditto -c -k --keepParent dist/fatshame.app fatshame-macos.zip
+      - name: Scan the boot disk through its firmlinks (macOS)
+        if: runner.os == 'macOS'
+        # The scan of / must hold the data volume once: what a scan of the
+        # data volume alone finds, plus the system volume's few GB.
+        run: |
+          df -k / /System/Volumes/Data
+          target/release/fatshame-cli /System/Volumes/Data --top 15 | tee data.txt
+          target/release/fatshame-cli / --top 15 | tee root.txt
+          sudo du -skx /System/Volumes/Data 2>/dev/null | tail -1 || true
+          system=$(df -k / | awk 'NR == 2 { print $3 * 1024 }')
+          python3 - "$system" <<'PY'
+          import re, sys
+          alloc = lambda f: int(re.search(r"alloc=(\d+)", open(f).read()).group(1))
+          data, root, system = alloc("data.txt"), alloc("root.txt"), int(sys.argv[1])
+          print(f"data volume alone {data / 1e9:.1f} GB, / {root / 1e9:.1f} GB, system volume {system / 1e9:.1f} GB")
+          sys.exit(0 if data * 0.95 <= root <= data + system * 2 else 1)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: window-${{ runner.os }}
+          path: window
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'macOS'
+        with:
+          name: fatshame-macos-app
+          path: fatshame-macos.zip

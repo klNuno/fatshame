@@ -6,7 +6,7 @@ fatshame scans a whole drive in a couple of seconds and shows where the space we
 
 ## Speed
 
-Running as administrator on an NTFS drive, fatshame reads the volume's master file table straight off the disk and parses it on every core, without opening a single folder. Elsewhere (FAT, exFAT, network shares, a subfolder, no admin rights, Linux) it walks the folders in parallel.
+Running as administrator on an NTFS drive, fatshame reads the volume's master file table straight off the disk and parses it on every core, without opening a single folder. Elsewhere (FAT, exFAT, network shares, a subfolder, no admin rights, macOS, Linux) it walks the folders in parallel.
 
 Whole-drive scan, same machine (8-core desktop, NVMe SSD), alternated runs, wall time:
 
@@ -19,14 +19,20 @@ Peak memory of the command-line scanner: 267 MB on the system drive, 354 MB on t
 
 ## Use
 
-Download `fatshame.exe`, run it, click a drive. Right-click it and choose "Run as administrator" for the fast scan; without admin rights it still works, with the folder walk.
+fatshame runs on Windows, macOS and Linux.
+
+- **Windows**: download `fatshame.exe`, run it, click a drive. Right-click it and choose "Run as administrator" for the fast scan; without admin rights it still works, with the folder walk. The button on the left offers to restart it as administrator.
+- **macOS**: open `fatshame.app` (not signed yet: right-click it, Open, the first time). Without Full Disk Access some folders stay closed and show as denied; the button on the left opens the system setting. Scanning the startup disk covers both its system and data volumes once.
+- **Linux**: run the `fatshame` binary, or `packaging/linux/install.sh path/to/fatshame` for a menu entry. Each mounted file system shows as a drive; a scan stays on the file system it started on.
+
+Then:
 
 - Click a folder bubble to zoom in, Backspace or the back mouse button to go back up. A folder that holds little besides one subfolder shows as one bubble with both names.
 - The explorer beside the map follows it: it opens down to the folder in view, a click on a folder zooms there, the arrow opens or closes it without zooming.
-- Right-click a bubble or a row to open it in Explorer or copy its path.
+- Right-click a bubble or a row to show it in Explorer, the Finder or the file manager, or copy its path.
 - The interface follows your system language (English and French).
 
-It draws on the CPU, so it runs on machines without a graphics driver: virtual machines, remote desktop sessions, old PCs.
+The window draws its own Aero glass title bar: caption buttons on Windows and Linux, the system's traffic lights on macOS. It draws on the CPU, so it runs on machines without a graphics driver: virtual machines, remote desktop sessions, old PCs.
 
 ## Build
 
@@ -34,8 +40,10 @@ It draws on the CPU, so it runs on machines without a graphics driver: virtual m
 cargo build --release
 ```
 
+On Linux the build needs nothing beyond Rust. On macOS, `packaging/macos/bundle.sh target/release/fatshame dist` wraps the binary in `dist/fatshame.app`.
+
 `crates/scan` holds the engines and the size tree, with a benchmark CLI: `cargo run --release -p fatshame-scan --bin fatshame-cli -- C:\ --json`. `crates/app` is the egui interface.
 
 ## License
 
-MIT OR Apache-2.0, at your option. The icons, the window code and the CPU rasterizer are adapted from [accshift](https://github.com/klNuno/accshift) (MIT), itself built on [egui_software_backend](https://github.com/DGriffin91/egui_software_backend) (MIT OR Apache-2.0).
+MIT OR Apache-2.0, at your option. The icons, the window code and the CPU rasterizer are adapted from [accshift](https://github.com/klNuno/accshift) (MIT), itself built on [egui_software_backend](https://github.com/DGriffin91/egui_software_backend) (MIT OR Apache-2.0). On macOS and Linux the text is set in [Inter](https://rsms.me/inter/) (SIL Open Font License 1.1, `crates/app/assets/fonts/OFL.txt`).

@@ -9,7 +9,9 @@ use crate::drives::{self, Drive};
 use crate::job::{Job, Outcome};
 use crate::screens::{self, result::ResultView};
 use crate::gloss;
+use crate::theme::PALETTE as P;
 use crate::screens::sidebar::{self, Sidebar};
+use crate::screens::titlebar::{self, Bar, BarAction, Chrome};
 
 pub enum Screen {
     Home,
@@ -22,7 +24,8 @@ pub enum Screen {
 pub enum Action {
     Scan(PathBuf),
     Home,
-    /// Start again elevated (Windows UAC), then quit.
+    /// Ask for the access a full scan needs: start again elevated (Windows
+    /// UAC), or open the Full Disk Access settings (macOS).
     Elevate,
 }
 
@@ -36,6 +39,7 @@ pub struct App {
     pub home_born: f64,
     /// Command line picks applied to the first result.
     pending: Option<Args>,
+    chrome: Chrome,
 }
 
 impl App {
@@ -47,8 +51,9 @@ impl App {
             offer_elevate: false,
             home_born: 0.0,
             pending: None,
+            chrome: args.chrome.unwrap_or_else(Chrome::native),
         };
-        app.offer_elevate = (cfg!(windows) && !app.admin) || args.show_elevate;
+        app.offer_elevate = drives::needs_access(app.admin) || args.show_elevate;
         if let Some(n) = args.demo {
             app.screen = Screen::Scanning(Box::new(screens::scanning::State::new(Job::demo(n, ctx.clone()))));
         } else if let Some(path) = args.scan.clone() {
@@ -69,10 +74,12 @@ impl App {
         match action {
             Action::Scan(path) => self.start(path, ui.ctx()),
             Action::Elevate => {
-                // Refused at the UAC prompt: stay as is, no error.
-                if crate::shell::relaunch_elevated() {
+                if cfg!(target_os = "macos") {
+                    crate::shell::open_full_disk_access();
+                } else if crate::shell::relaunch_elevated() {
                     std::process::exit(0);
                 }
+                // Refused at the UAC prompt: stay as is, no error.
             }
             Action::Home => {
                 self.drives = drives::list();
@@ -120,9 +127,12 @@ impl App {
         }
 
         let mut action = None;
+        let chrome = self.chrome;
         CentralPanel::default().frame(Frame::new()).show(ui, |ui| {
-            let full = ui.max_rect();
-            gloss::sky(ui.painter(), full);
+            let window = ui.max_rect();
+            gloss::sky(ui.painter(), window);
+            let top = Rect::from_min_max(window.min, pos2(window.max.x, window.min.y + chrome.height()));
+            let full = Rect::from_min_max(pos2(window.min.x, top.max.y), window.max);
             let side = Rect::from_min_max(full.min, pos2(full.min.x + sidebar::WIDTH, full.max.y));
             let main = Rect::from_min_max(pos2(side.max.x, full.min.y), full.max);
             let (active, busy) = match &self.screen {
@@ -147,6 +157,20 @@ impl App {
                 Screen::Failed { path, message } => screens::scanning::failed(&mut mui, path, message),
             };
             action = shown.or(side_action);
+
+            let can_home = !busy && !matches!(self.screen, Screen::Home);
+            let mut tui = ui.new_child(UiBuilder::new().max_rect(top).id_salt("titlebar"));
+            tui.set_clip_rect(top);
+            if let Some(BarAction::Home) = titlebar::show(&mut tui, top, &Bar { chrome, can_home }) {
+                action = Some(Action::Home);
+            }
+            if !crate::window::system_edge() && !ui.input(|i| i.viewport().maximized.unwrap_or(false)) {
+                // No system frame draws the window's edge: a dark line
+                // around it, and the glass catching light inside that.
+                let p = ui.painter();
+                p.rect_stroke(window, 0.0, egui::Stroke::new(1.0, P.ink), egui::StrokeKind::Inside);
+                p.rect_stroke(window.shrink(1.0), 0.0, egui::Stroke::new(1.0, P.glass_edge), egui::StrokeKind::Inside);
+            }
         });
         if let Some(action) = action {
             self.act(action, ui);

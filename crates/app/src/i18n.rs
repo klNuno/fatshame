@@ -57,6 +57,21 @@ pub struct Strings {
     pub no_ext: &'static str,
     pub categories: [&'static str; Category::COUNT],
     pub units: [&'static str; 5],
+    pub minimize: &'static str,
+    pub maximize: &'static str,
+    pub restore: &'static str,
+    pub close: &'static str,
+}
+
+/// The text for this OS: Windows, macOS, then Linux and the rest.
+const fn os(windows: &'static str, mac: &'static str, other: &'static str) -> &'static str {
+    if cfg!(windows) {
+        windows
+    } else if cfg!(target_os = "macos") {
+        mac
+    } else {
+        other
+    }
 }
 
 pub const EN: Strings = Strings {
@@ -70,8 +85,12 @@ pub const EN: Strings = Strings {
     why_walk_admin: "fatshame walks every folder. Run it as administrator to read the NTFS file table directly, many times faster.",
     why_walk_fs: "This file system has no NTFS file table, so fatshame walks every folder.",
     why_walk_os: "fatshame walks every folder with all your CPU cores. The table-reading fast scan exists for NTFS drives on Windows.",
-    admin_hint: "Running as administrator makes drive scans much faster.",
-    restart_admin: "Restart as administrator",
+    admin_hint: os(
+        "Running as administrator makes drive scans much faster.",
+        "macOS hides some folders from apps. Allow Full Disk Access in System Settings, then reopen fatshame.",
+        "",
+    ),
+    restart_admin: os("Restart as administrator", "Allow Full Disk Access", ""),
     no_drives: "No drive found. Pick a folder instead.",
     scanning: "Scanning",
     files: "Files",
@@ -87,7 +106,11 @@ pub const EN: Strings = Strings {
     rescan: "Rescan",
     scanned_in: "Scanned in {time}",
     denied: "{n} folders locked",
-    denied_hint: "These folders could not be read, so their size is a lower bound. Run as administrator to read them.",
+    denied_hint: os(
+        "These folders could not be read, so their size is a lower bound. Run as administrator to read them.",
+        "These folders could not be read, so their size is a lower bound. Allow Full Disk Access in System Settings to read them.",
+        "These folders could not be read, so their size is a lower bound. Your user has no right to read them.",
+    ),
     col_alloc: "On disk",
     col_percent: "%",
     col_files: "Files",
@@ -103,7 +126,7 @@ pub const EN: Strings = Strings {
     more_items: "{n} more items",
     modified_on: "Modified {d}",
     tab_ext: "Types",
-    open_in_files: "Show in file manager",
+    open_in_files: os("Show in Explorer", "Show in Finder", "Show in file manager"),
     copy_path: "Copy path",
     zoom_in: "Zoom in",
     small_items: "{n} small items",
@@ -113,6 +136,10 @@ pub const EN: Strings = Strings {
         "Video", "Images", "Audio", "Archives", "Code", "Programs", "Documents", "System", "Other",
     ],
     units: ["B", "KB", "MB", "GB", "TB"],
+    minimize: "Minimize",
+    maximize: "Maximize",
+    restore: "Restore",
+    close: "Close",
 };
 
 pub const FR: Strings = Strings {
@@ -126,8 +153,12 @@ pub const FR: Strings = Strings {
     why_walk_admin: "fatshame parcourt chaque dossier. Lance-le en administrateur pour lire directement la table NTFS, bien plus vite.",
     why_walk_fs: "Ce système de fichiers n'a pas de table NTFS, fatshame parcourt donc chaque dossier.",
     why_walk_os: "fatshame parcourt chaque dossier sur tous tes cœurs. L'analyse rapide par la table existe pour les disques NTFS sous Windows.",
-    admin_hint: "En administrateur, l'analyse d'un disque est bien plus rapide.",
-    restart_admin: "Relancer en administrateur",
+    admin_hint: os(
+        "En administrateur, l'analyse d'un disque est bien plus rapide.",
+        "macOS cache certains dossiers aux apps. Autorise l'accès complet au disque dans Réglages, puis rouvre fatshame.",
+        "",
+    ),
+    restart_admin: os("Relancer en administrateur", "Autoriser l'accès complet", ""),
     no_drives: "Aucun disque trouvé. Choisis plutôt un dossier.",
     scanning: "Analyse",
     files: "Fichiers",
@@ -143,7 +174,11 @@ pub const FR: Strings = Strings {
     rescan: "Relancer",
     scanned_in: "Analysé en {time}",
     denied: "{n} dossiers verrouillés",
-    denied_hint: "Ces dossiers n'ont pas pu être lus, leur taille est donc un minimum. Lance en administrateur pour les lire.",
+    denied_hint: os(
+        "Ces dossiers n'ont pas pu être lus, leur taille est donc un minimum. Lance en administrateur pour les lire.",
+        "Ces dossiers n'ont pas pu être lus, leur taille est donc un minimum. Autorise l'accès complet au disque dans Réglages pour les lire.",
+        "Ces dossiers n'ont pas pu être lus, leur taille est donc un minimum. Ton utilisateur n'a pas le droit de les lire.",
+    ),
     col_alloc: "Sur disque",
     col_percent: "%",
     col_files: "Fichiers",
@@ -159,7 +194,7 @@ pub const FR: Strings = Strings {
     more_items: "{n} autres éléments",
     modified_on: "Modifié le {d}",
     tab_ext: "Types",
-    open_in_files: "Afficher dans l'explorateur",
+    open_in_files: os("Afficher dans l'Explorateur", "Afficher dans le Finder", "Afficher dans le gestionnaire de fichiers"),
     copy_path: "Copier le chemin",
     zoom_in: "Zoomer",
     small_items: "{n} petits éléments",
@@ -169,6 +204,10 @@ pub const FR: Strings = Strings {
         "Vidéo", "Images", "Audio", "Archives", "Code", "Programmes", "Documents", "Système", "Autres",
     ],
     units: ["o", "Ko", "Mo", "Go", "To"],
+    minimize: "Réduire",
+    maximize: "Agrandir",
+    restore: "Restaurer",
+    close: "Fermer",
 };
 
 static CURRENT: OnceLock<&'static Strings> = OnceLock::new();

@@ -18,6 +18,17 @@ const fn white(a: u8) -> Color32 {
     Color32::from_rgba_premultiplied(a, a, a, a)
 }
 
+/// `rgb` at `a` of 255, premultiplied: tinted glass.
+const fn tint(rgb: u32, a: u8) -> Color32 {
+    let a32 = a as u32;
+    Color32::from_rgba_premultiplied(
+        (((rgb >> 16) & 0xff) * a32 / 255) as u8,
+        (((rgb >> 8) & 0xff) * a32 / 255) as u8,
+        ((rgb & 0xff) * a32 / 255) as u8,
+        a,
+    )
+}
+
 pub struct Palette {
     /// The backdrop, top and bottom of its gradient.
     pub sky_top: Color32,
@@ -51,6 +62,20 @@ pub struct Palette {
     /// The liquid in a drive sphere.
     pub liquid: Color32,
     pub liquid_full: Color32,
+    /// The title bar, Aero glass: its tint at the top and at the bottom, the
+    /// gloss on its upper half, the light along its lower edge and the
+    /// streak of sky light across it.
+    pub aero_top: Color32,
+    pub aero_bottom: Color32,
+    pub aero_gloss: Color32,
+    pub aero_rim: Color32,
+    pub aero_streak: Color32,
+    /// The caption buttons: their glass, the glow of a hovered one, the close
+    /// button's red and its glow.
+    pub caption: Color32,
+    pub caption_glow: Color32,
+    pub close: Color32,
+    pub close_glow: Color32,
 }
 
 pub const PALETTE: Palette = Palette {
@@ -78,6 +103,15 @@ pub const PALETTE: Palette = Palette {
     track: white(22),
     liquid: hex(0x4b8bff),
     liquid_full: hex(0xff7a59),
+    aero_top: tint(0x8fd8ff, 92),
+    aero_bottom: tint(0x3d6ee8, 46),
+    aero_gloss: white(60),
+    aero_rim: tint(0xb4ecff, 120),
+    aero_streak: hex(0x7fe6ff),
+    caption: tint(0x16245e, 170),
+    caption_glow: hex(0x63dcff),
+    close: hex(0xc9372f),
+    close_glow: hex(0xffa070),
 };
 
 /// One glossy colour per file category.

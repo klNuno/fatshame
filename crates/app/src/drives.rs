@@ -41,6 +41,28 @@ impl Drive {
     }
 }
 
+/// A full scan needs more than this process has, and the sidebar offers
+/// it: elevation on Windows, Full Disk Access on macOS. Nothing on Linux,
+/// where a GUI does not run as root.
+pub fn needs_access(admin: bool) -> bool {
+    #[cfg(windows)]
+    return !admin;
+    #[cfg(target_os = "macos")]
+    return !admin && !full_disk_access();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = admin;
+        false
+    }
+}
+
+/// The user's privacy database opens only with Full Disk Access.
+#[cfg(target_os = "macos")]
+fn full_disk_access() -> bool {
+    let Some(home) = std::env::var_os("HOME") else { return true };
+    std::fs::File::open(std::path::Path::new(&home).join("Library/Application Support/com.apple.TCC/TCC.db")).is_ok()
+}
+
 #[cfg(windows)]
 pub fn is_admin() -> bool {
     // SAFETY: no arguments; returns a BOOL.
@@ -117,7 +139,66 @@ pub fn list() -> Vec<Drive> {
     out
 }
 
-#[cfg(not(windows))]
+/// The mounted volumes a person browses: the boot volume as `/` under its
+/// name ("Macintosh HD"), disks and shares under `/Volumes`. The system's
+/// own volumes (`/System/Volumes/*`) are flagged not to browse; the data
+/// volume among them is scanned through `/`.
+#[cfg(target_os = "macos")]
+pub fn list() -> Vec<Drive> {
+    const REAL: &[&str] = &["apfs", "hfs", "msdos", "exfat", "ntfs", "lifs", "ufs", "smbfs", "nfs", "afpfs", "webdav"];
+    // SAFETY: a null buffer asks for the count only.
+    let n = unsafe { libc::getfsstat(std::ptr::null_mut(), 0, libc::MNT_NOWAIT) };
+    if n <= 0 {
+        return Vec::new();
+    }
+    // Room for a mount appearing between the two calls.
+    // SAFETY: statfs is plain data; zeroed is a valid value.
+    let mut stats: Vec<libc::statfs> = vec![unsafe { std::mem::zeroed() }; n as usize + 4];
+    let bytes = (stats.len() * std::mem::size_of::<libc::statfs>()) as libc::c_int;
+    // SAFETY: the buffer holds `bytes` bytes of statfs.
+    let n = unsafe { libc::getfsstat(stats.as_mut_ptr(), bytes, libc::MNT_NOWAIT) };
+    if n <= 0 {
+        return Vec::new();
+    }
+    stats.truncate(n as usize);
+    let text = |chars: &[libc::c_char]| {
+        let bytes: Vec<u8> = chars.iter().take_while(|&&c| c != 0).map(|&c| c as u8).collect();
+        String::from_utf8_lossy(&bytes).into_owned()
+    };
+    let mut out = Vec::new();
+    for st in &stats {
+        let fs = text(&st.f_fstypename);
+        if st.f_flags & libc::MNT_DONTBROWSE as u32 != 0 || !REAL.contains(&fs.as_str()) {
+            continue;
+        }
+        let mnt = text(&st.f_mntonname);
+        let unit = u64::from(st.f_bsize);
+        let (total, free) = (st.f_blocks * unit, st.f_bavail * unit);
+        if total == 0 {
+            continue;
+        }
+        let name = if mnt == "/" {
+            boot_volume_name().unwrap_or_else(|| "/".to_owned())
+        } else {
+            mnt.rsplit('/').next().filter(|s| !s.is_empty()).unwrap_or(&mnt).to_owned()
+        };
+        out.push(Drive { path: PathBuf::from(&mnt), name, label: mnt, fs, total, free });
+    }
+    // The boot volume first, then by name.
+    out.sort_by(|a, b| (a.path != std::path::Path::new("/"), &a.name).cmp(&(b.path != std::path::Path::new("/"), &b.name)));
+    out
+}
+
+/// The boot volume's name: the entry of `/Volumes` that links to `/`.
+#[cfg(target_os = "macos")]
+fn boot_volume_name() -> Option<String> {
+    std::fs::read_dir("/Volumes").ok()?.flatten().find_map(|e| {
+        let target = std::fs::read_link(e.path()).ok()?;
+        (target == std::path::Path::new("/")).then(|| e.file_name().to_string_lossy().into_owned())
+    })
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
 pub fn list() -> Vec<Drive> {
     let Ok(mounts) = std::fs::read_to_string("/proc/mounts") else {
         return Vec::new();
@@ -154,7 +235,7 @@ pub fn list() -> Vec<Drive> {
     out
 }
 
-#[cfg(not(windows))]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn is_real_fs(fs: &str, dev: &str) -> bool {
     const REAL: &[&str] = &[
         "ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "f2fs", "vfat", "exfat", "ntfs", "ntfs3",
@@ -165,7 +246,7 @@ fn is_real_fs(fs: &str, dev: &str) -> bool {
 }
 
 /// `/proc/mounts` writes spaces and tabs as octal escapes.
-#[cfg(not(windows))]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn unescape(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
@@ -182,7 +263,7 @@ fn unescape(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-#[cfg(not(windows))]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn statvfs(path: &str) -> Option<(u64, u64)> {
     let c = std::ffi::CString::new(path).ok()?;
     // SAFETY: a zeroed statvfs is a valid out buffer; c is NUL-terminated.

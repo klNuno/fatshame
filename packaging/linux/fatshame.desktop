@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=fatshame
+GenericName=Disk usage analyzer
+Comment=See what fills your disk
+Exec=fatshame
+Icon=fatshame
+Terminal=false
+Categories=System;Utility;Filesystem;
+Keywords=disk;space;usage;size;storage;
+StartupWMClass=fatshame

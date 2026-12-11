@@ -1,5 +1,7 @@
-//! The sidebar: the mark, the drives with their gauges, the folder picker,
-//! and the offer to restart elevated. It stays on every screen.
+//! The sidebar: the drives with their gauges, the folder picker, and the
+//! offer of the access a full scan needs (restart elevated on Windows, Full
+//! Disk Access on macOS). It stays on every screen; the mark is on the title
+//! bar.
 
 use std::path::Path;
 
@@ -32,27 +34,14 @@ pub fn show(ui: &mut Ui, rect: Rect, s: &Sidebar) -> Option<Action> {
     gloss::glass(&p, panel, 20.0, P.glass, P.glass_edge);
     let inner = panel.shrink2(vec2(14.0, 0.0));
 
-    // The mark.
-    let top = panel.min.y + 20.0;
-    // The mark leads back to the drives.
-    let mark = Rect::from_min_size(pos2(inner.min.x - 6.0, top - 6.0), vec2(inner.width() + 12.0, 44.0));
-    let resp = ui.interact(mark, ui.scope_id().with("home"), Sense::click());
-    let can = !s.busy && s.active.is_some();
-    let hover = ui.ctx().animate_bool_with_time(resp.id, resp.hovered() && can, motion::HOVER);
-    if hover > 0.0 {
-        p.rect_filled(mark, egui::CornerRadius::same(12), widgets::with_alpha(P.glass_hover, hover));
-    }
-    gloss::logo(&p, pos2(inner.min.x, top), 32.0);
-    widgets::heavy(&p, pos2(inner.min.x + 42.0, top + 16.0), Align2::LEFT_CENTER, "fatshame", text::TITLE + 2.0, P.fg);
-    if can && resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(t().back).clicked() {
-        action = Some(Action::Home);
-    }
-
-    widgets::section(&p, pos2(inner.min.x + 2.0, top + 70.0), t().drives_title);
+    let top = panel.min.y;
+    widgets::section(&p, pos2(inner.min.x + 2.0, top + 22.0), t().drives_title);
     // The actions keep their place at the bottom; the drives scroll above
     // them when there are more than the window holds.
-    let y0 = top + 86.0;
-    let elevate_h = if s.offer_elevate { 112.0 + 12.0 } else { 0.0 };
+    let y0 = top + 38.0;
+    // The offer's height follows its text, longer on macOS.
+    let offer_h = 38.0 + p.layout(t().admin_hint.to_owned(), font(text::SMALL), P.fg_muted, inner.width() - 28.0).size().y + 16.0;
+    let elevate_h = if s.offer_elevate { offer_h + 12.0 } else { 0.0 };
     let pick_h = 48.0;
     let floor = panel.max.y - 14.0 - elevate_h;
     let drives_h = if s.drives.is_empty() {
@@ -83,7 +72,7 @@ pub fn show(ui: &mut Ui, rect: Rect, s: &Sidebar) -> Option<Action> {
     }
 
     if s.offer_elevate {
-        let card = Rect::from_min_max(pos2(inner.min.x, panel.max.y - 14.0 - 112.0), pos2(inner.max.x, panel.max.y - 14.0));
+        let card = Rect::from_min_max(pos2(inner.min.x, panel.max.y - 14.0 - offer_h), pos2(inner.max.x, panel.max.y - 14.0));
         if elevate_card(ui, card) {
             action = Some(Action::Elevate);
         }
