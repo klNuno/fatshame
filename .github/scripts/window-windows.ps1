@@ -106,6 +106,9 @@ $c = Client
 DoubleClick ($c.X + 400) ($c.Y + 18)
 if ([W]::IsZoomed($script:hwnd)) { Fail 'a second double click did not restore' }
 
+# Back where it started, so the corner is on screen after the drag.
+[W]::SetWindowPos($script:hwnd, [IntPtr]::Zero, 40, 40, 0, 0, 0x0005) | Out-Null
+Start-Sleep -Milliseconds 500
 # The bottom right corner: inside the client area, or in the invisible
 # frame past it where Windows 11 draws the shadow.
 $c = Client
