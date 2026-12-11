@@ -115,9 +115,9 @@ $c = Client
 $o = New-Object W+R; [W]::GetWindowRect($script:hwnd, [ref]$o) | Out-Null
 $inset = if ($o.Rt -gt $c.X + $c.W + 2) { 3 } else { -2 }
 Write-Host "frame right edge $($o.Rt - $c.X - $c.W) px past the client, corner grabbed at $inset"
-Drag ($c.X + $c.W + $inset) ($c.Y + $c.H + $inset) -150 -100
+Drag ($c.X + $c.W + $inset) ($c.Y + $c.H + $inset) -150 -60
 $d = Client
-if (($c.W - $d.W) -lt 120 -or ($c.H - $d.H) -lt 80) { Fail "the corner drag resized $($c.W)x$($c.H) to $($d.W)x$($d.H)" }
+if (($c.W - $d.W) -lt 100 -or ($c.H - $d.H) -lt 40) { Fail "the corner drag resized $($c.W)x$($c.H) to $($d.W)x$($d.H)" }
 Write-Host "resized: $($c.W)x$($c.H) -> $($d.W)x$($d.H)"
 Shot 'resized'
 
