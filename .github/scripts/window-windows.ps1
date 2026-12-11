@@ -49,12 +49,12 @@ function Button($which) {
     $x = switch ($which) { 'close' { $c.W - $m - 26 } 'maximize' { $c.W - $m - 68 } 'minimize' { $c.W - $m - 100 } }
     @(($c.X + $x), ($c.Y + 12))
 }
-function PointAt($x, $y) { [W]::SetCursorPos($x, $y) | Out-Null; Start-Sleep -Milliseconds 150 }
+function PointAt([int]$x, [int]$y) { [W]::SetCursorPos($x, $y) | Out-Null; Start-Sleep -Milliseconds 150 }
 function Down { [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero) }
 function Up { [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero) }
 function Click($at) { PointAt $at[0] $at[1]; Down; Start-Sleep -Milliseconds 60; Up; Start-Sleep -Milliseconds 1500 }
 function DoubleClick($x, $y) { PointAt $x $y; Down; Up; Start-Sleep -Milliseconds 80; Down; Up; Start-Sleep -Milliseconds 1500 }
-function Drag($x, $y, $dx, $dy) {
+function Drag([int]$x, [int]$y, [int]$dx, [int]$dy) {
     PointAt $x $y; Down; Start-Sleep -Milliseconds 300
     foreach ($i in 1..10) { PointAt ($x + $dx * $i / 10) ($y + $dy * $i / 10) }
     Start-Sleep -Milliseconds 300; Up; Start-Sleep -Milliseconds 1500
