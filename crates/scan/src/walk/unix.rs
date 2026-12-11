@@ -53,12 +53,13 @@ impl Joined {
     }
 
     /// The targets of `/usr/share/firmlinks` lines (`/Users<TAB>Users`), as
-    /// paths under the data mount.
+    /// paths under the data mount: the first column's path, which the
+    /// second repeats.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     fn targets(list: &str) -> HashSet<PathBuf> {
         list.lines()
-            .filter_map(|line| line.split('\t').nth(1))
-            .map(|target| Path::new(Self::MOUNT).join(target.trim()))
+            .filter_map(|line| line.split_whitespace().next())
+            .map(|link| Path::new(Self::MOUNT).join(link.trim_start_matches('/')))
             .collect()
     }
 
@@ -156,7 +157,7 @@ mod tests {
     fn the_two_halves_of_a_mac_boot_disk_join_and_firmlinks_count_once() {
         let joined = Joined {
             devs: [1, 2],
-            targets: Joined::targets("/Users\tUsers\n/usr/local\tusr/local\n/System/Library/Caches\tSystem/Library/Caches\n"),
+            targets: Joined::targets("/Users\tUsers\n/usr/local\tusr/local\n/System/Library/Caches  System/Library/Caches\n"),
         };
         // `/Users` is a firmlink onto the data volume.
         assert!(joined.enters(1, 2, Path::new("/Users")));
