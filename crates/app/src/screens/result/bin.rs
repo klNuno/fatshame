@@ -34,7 +34,7 @@ impl Stuck {
         Stuck { title: t().trash_failed, why: why.into() }
     }
 
-    /// A move that began and did not end. Windows may destroy what no bin
+    /// A move that failed. Windows may destroy what no bin
     /// can hold, one file after the other; elsewhere a folder goes in one
     /// piece or not at all.
     fn midway(is_dir: bool, why: String) -> Stuck {
@@ -80,7 +80,7 @@ impl Bin {
                     Bin::Shut
                 }
                 Moved::Cancelled if !is_dir => Bin::Shut,
-                Moved::Cancelled => Bin::Stuck(id, Stuck::midway(is_dir, String::new())),
+                Moved::Cancelled => Bin::Stuck(id, Stuck { title: t().trash_stopped, why: t().trash_cancelled.to_owned() }),
                 Moved::Changed => stayed(t().trash_changed),
                 Moved::Kept => stayed(t().trash_protected),
                 Moved::BadName => stayed(t().trash_no_name),

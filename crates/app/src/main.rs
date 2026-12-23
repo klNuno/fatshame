@@ -115,6 +115,15 @@ fn parse_args() -> Args {
     args
 }
 
+/// `--scan docs` as a whole path, which the menus hand to other programs.
+fn whole(path: PathBuf) -> PathBuf {
+    match path.to_str() {
+        // The drive, not the folder last open on it.
+        Some(drive) if cfg!(windows) && drive.len() == 2 && drive.ends_with(':') => format!("{drive}\\").into(),
+        _ => std::path::absolute(&path).unwrap_or(path),
+    }
+}
+
 fn main() {
     let args = parse_args();
     #[cfg(feature = "shot")]
@@ -135,8 +144,7 @@ fn main() {
     }
     let settings = over(settings::Settings::load());
     let saves = args.lang.is_none() && args.theme.is_none();
-    // `--scan docs`: the menus hand whole paths to other programs.
-    let args = Args { scan: args.scan.map(|p| std::path::absolute(&p).unwrap_or(p)), ..args };
+    let args = Args { scan: args.scan.map(whole), ..args };
     let viewport = window::chrome(egui::ViewportBuilder::default())
         .with_title("fatshame")
         .with_app_id("fatshame")
@@ -157,5 +165,18 @@ fn main() {
     if let Err(e) = started {
         eprintln!("fatshame: {e}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_scan_starts_on_a_whole_path() {
+        assert_eq!(whole("docs".into()), std::env::current_dir().unwrap().join("docs"));
+        if cfg!(windows) {
+            assert_eq!(whole("C:".into()), PathBuf::from("C:\\"));
+        }
     }
 }

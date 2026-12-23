@@ -470,8 +470,11 @@ mod tests {
     use fatshame_scan::{Entry, Scan};
     use std::time::Duration;
 
+    /// A whole path on this system: the trash refuses any other.
+    const ROOT: &str = if cfg!(windows) { "C:\\scan" } else { "/scan" };
+
     fn view() -> ResultView {
-        let mut tree = Tree::new("/scan");
+        let mut tree = Tree::new(ROOT);
         let dir = Entry { flags: flags::DIR, ..Default::default() };
         let file = |size| Entry { size, alloc: size, ..Default::default() };
         let films = tree.push(0, "films", dir);
@@ -500,10 +503,10 @@ mod tests {
         assert_eq!(v.trail(), ["films", "old"]);
         let mut next = view();
         next.follow(&v.trail());
-        assert_eq!(next.focus_path(), Path::new("/scan/films/old"));
+        assert_eq!(next.focus_path(), Path::new(ROOT).join("films/old"));
         // Its folder gone, the nearest one still there.
         next.follow(&["films".into(), "gone".into(), "old".into()]);
-        assert_eq!(next.focus_path(), Path::new("/scan/films"));
+        assert_eq!(next.focus_path(), Path::new(ROOT).join("films"));
     }
 
     #[test]

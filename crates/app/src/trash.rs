@@ -113,13 +113,17 @@ pub fn protected(path: &Path) -> bool {
     path.parent().is_none() || !path.is_absolute() || system::guard(path).covers(path)
 }
 
-/// `protected`, for where the folders above `path` really are. Not where
-/// `path` leads when it is a link itself: only the link moves.
+/// `path` with the links above it followed. Not `path` itself when it is
+/// one: only the link moves.
+fn real(path: &Path) -> std::io::Result<PathBuf> {
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else { return Err(std::io::ErrorKind::InvalidInput.into()) };
+    Ok(parent.canonicalize()?.join(name))
+}
+
+/// `protected`, for where `path` really is.
 fn leads_to_kept(path: &Path) -> bool {
     // Some disks cannot tell: `protected` had its say on them.
-    let (Some(Ok(parent)), Some(name)) = (path.parent().map(Path::canonicalize), path.file_name()) else { return false };
-    let real = parent.join(name);
-    system::guard(&real).followed().covers(&real)
+    real(path).is_ok_and(|p| system::guard(&p).followed().covers(&p))
 }
 
 fn var(name: &str) -> Option<PathBuf> {
@@ -269,7 +273,8 @@ mod system {
     /// Into `home`, the user's trash, when it is on the same file system,
     /// else into the one at the top of the disk holding `path`.
     pub fn move_to(path: &Path, home: Option<PathBuf>, uid: u32) -> io::Result<()> {
-        let path = std::path::absolute(path)?;
+        // The disk and its top are those the item is on, past any link.
+        let path = real(path)?;
         let dev = fs::symlink_metadata(&path)?.dev();
         if let Some(home) = home {
             folder(&home)?;
@@ -398,6 +403,38 @@ mod system {
             assert_eq!(fs::read_to_string(trash.join("files/f.2")).unwrap(), "new");
             assert!(!trash.join("info/f.trashinfo").exists(), "a note for a file it does not hold");
             fs::remove_dir_all(&base).unwrap();
+        }
+
+        /// Through a link to another disk: the trash at the top of that disk.
+        #[test]
+        fn a_link_to_another_disk_leads_to_the_trash_of_that_disk() {
+            let name = format!("fatshame-disk-{}", std::process::id());
+            let (base, disk) = (std::env::temp_dir().join(&name), Path::new("/dev/shm"));
+            fs::create_dir_all(&base).unwrap();
+            if !fs::metadata(disk).is_ok_and(|m| m.dev() != fs::metadata(&base).unwrap().dev()) {
+                return fs::remove_dir_all(&base).unwrap();
+            }
+            let there = disk.join(&name);
+            fs::create_dir_all(there.join("sub")).unwrap();
+            let (near, deep) = (format!("{name}-near"), format!("{name}-deep"));
+            fs::write(there.join(&near), "near").unwrap();
+            fs::write(there.join("sub").join(&deep), "deep").unwrap();
+            std::os::unix::fs::symlink(&there, base.join("way")).unwrap();
+            // SAFETY: getuid has no preconditions.
+            let uid = unsafe { libc::getuid() };
+            let moved = [base.join("way").join(&near), base.join("way/sub").join(&deep)].map(|p| move_to(&p, Some(base.join("Trash")), uid).map_err(|e| e.to_string()));
+            let bin = disk.join(format!(".Trash-{uid}"));
+            let notes = [&near, &deep].map(|n| fs::read_to_string(bin.join(format!("info/{n}.trashinfo"))).unwrap_or_default());
+            for n in [&near, &deep] {
+                let _ = fs::remove_file(bin.join("files").join(n));
+                let _ = fs::remove_file(bin.join(format!("info/{n}.trashinfo")));
+            }
+            // Only if nothing else is in it.
+            let _ = ["files", "info", ""].map(|d| fs::remove_dir(bin.join(d)));
+            fs::remove_dir_all(&there).unwrap();
+            fs::remove_dir_all(&base).unwrap();
+            assert_eq!(moved, [Ok(()), Ok(())]);
+            assert!(notes[0].contains(&format!("Path={name}/{near}\n")) && notes[1].contains(&format!("Path={name}/sub/{deep}\n")), "{notes:?}");
         }
     }
 }

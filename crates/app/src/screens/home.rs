@@ -43,10 +43,12 @@ pub fn show(ui: &mut Ui, s: &Home) -> Option<Action> {
         // shrink too, so that the last rows show without a scroll.
         let top = (full.height() * 0.085).clamp(20.0, 64.0);
         let n = s.drives.len() as f32;
+        let column = width.min(560.0);
+        let offer = s.offer_elevate.then(|| ui.painter().layout(t().admin_hint.to_owned(), font(text::BODY), pal().muted, column));
         let kept = s.kept.filter(|&k| s.drives.iter().all(|d| d.path != k));
         let whole = |(top, bar, gap): (f32, f32, f32)| {
             let kept = if kept.is_some() { bar + 14.0 } else { 0.0 };
-            let elevate = if s.offer_elevate { gap + 62.0 } else { 0.0 };
+            let elevate = offer.as_ref().map_or(0.0, |hint| gap + 44.0 + hint.size().y);
             top + 42.0 + gap + n * (OVER + bar + gap) + kept + bar + elevate
         };
         let sizes = [(top, BAR, 26.0), (top, 40.0, 14.0), (20.0, 40.0, 10.0)];
@@ -76,27 +78,25 @@ pub fn show(ui: &mut Ui, s: &Home) -> Option<Action> {
 
         // A result of a folder that is no drive has its own way back.
         if let Some(kept) = kept {
-            let (r, _) = row(ui, width.min(560.0), bar);
+            let (r, _) = row(ui, column, bar);
             if slot(ui, r, "kept", icons::folder, &kept.display().to_string(), t().result_kept, true).clicked() {
                 action = Some(Action::Open(kept.to_owned()));
             }
             ui.add_space(14.0);
         }
-        let (r, _) = row(ui, width.min(560.0), bar);
+        let (r, _) = row(ui, column, bar);
         if slot(ui, r, "pick", icons::plus, t().pick_folder, t().pick_folder_hint, false).clicked() {
             action = Some(Action::Pick);
         }
-        if s.offer_elevate {
+        if let Some(hint) = &offer {
             ui.add_space(gap);
-            let w = width.min(560.0);
-            let galley = ui.painter().layout(t().admin_hint.to_owned(), font(text::BODY), pal().muted, w);
-            let (r, _) = row(ui, w, 44.0 + galley.size().y);
+            let (r, _) = row(ui, column, 44.0 + hint.size().y);
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r).id_salt("elevate"));
             if widgets::button(&mut child, t().restart_admin, Some(icons::shield), None).clicked() {
                 action = Some(Action::Elevate);
             }
             let at = pos2(r.min.x, r.min.y + 42.0);
-            for (k, line) in galley.rows.iter().enumerate() {
+            for (k, line) in hint.rows.iter().enumerate() {
                 let y = at.y + k as f32 * line.size.y;
                 skin::halo_text(ui.painter(), pos2(at.x, y), Align2::LEFT_TOP, line.text().trim_end(), font(text::BODY), pal().muted);
             }
