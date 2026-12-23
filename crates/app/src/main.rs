@@ -5,16 +5,19 @@
 mod app;
 mod category;
 mod drives;
+mod find;
 mod fmt;
-mod gloss;
 mod i18n;
 mod job;
-mod pack;
 mod screens;
+mod settings;
 mod shell;
 #[cfg(feature = "shot")]
 mod shot;
+mod skin;
+mod subtree;
 mod theme;
+mod trash;
 mod widgets;
 mod window;
 
@@ -22,21 +25,31 @@ use std::path::PathBuf;
 
 /// What the command line asks for. Hidden flags, for captures and benchmarks:
 /// `--scan <path>` starts on a scan, `--demo <nodes>` on a synthetic tree,
-/// `--lang en|fr` forces the language.
+/// `--lang en|fr` and `--theme base|og` override the settings for this run.
 #[derive(Default)]
 pub struct Args {
     pub scan: Option<PathBuf>,
     pub demo: Option<usize>,
-    pub lang: Option<String>,
+    pub lang: Option<i18n::Lang>,
+    pub theme: Option<theme::Theme>,
+    /// Paths below the scanned folder: selected, in view.
     pub select: Option<String>,
     pub zoom: Option<String>,
+    /// `--tab biggest`, `--find <text>`, `--type <category>`: the list.
     pub tab: Option<String>,
+    pub find: Option<String>,
+    pub kind: Option<u8>,
+    /// Asks whether to move what is selected to the trash.
+    pub trash: bool,
     /// Shows the "restart as administrator" offer on any OS, for captures.
     pub show_elevate: bool,
     /// `--chrome mac|caption`: the title bar of another OS, for captures.
     pub chrome: Option<screens::titlebar::Chrome>,
     #[cfg(feature = "shot")]
     pub shot: Option<shot::Shot>,
+    /// `--drives "path|name|label|GB|free GB;..."`: stand in for the real ones.
+    #[cfg(feature = "shot")]
+    pub drives: Vec<drives::Drive>,
 }
 
 fn parse_args() -> Args {
@@ -47,10 +60,17 @@ fn parse_args() -> Args {
         match a.to_str() {
             Some("--scan") => args.scan = it.next().map(PathBuf::from),
             Some("--demo") => args.demo = value().and_then(|v| v.parse().ok()),
-            Some("--lang") => args.lang = value(),
+            Some("--lang") => args.lang = value().and_then(|v| i18n::Lang::from_key(&v)),
+            Some("--theme") => args.theme = value().and_then(|v| theme::Theme::from_key(&v)),
             Some("--select") => args.select = value(),
             Some("--zoom") => args.zoom = value(),
             Some("--tab") => args.tab = value(),
+            Some("--find") => args.find = value(),
+            Some("--type") => {
+                let name = value().unwrap_or_default().to_lowercase();
+                args.kind = i18n::EN.categories.iter().position(|c| c.to_lowercase() == name).map(|i| i as u8);
+            }
+            Some("--trash") => args.trash = true,
             Some("--show-elevate") => args.show_elevate = true,
             Some("--chrome") => {
                 use screens::titlebar::Chrome;
@@ -60,6 +80,8 @@ fn parse_args() -> Args {
                     _ => None,
                 });
             }
+            #[cfg(feature = "shot")]
+            Some("--drives") => args.drives = value().unwrap_or_default().split(';').filter_map(shot::drive).collect(),
             #[cfg(feature = "shot")]
             Some(flag @ ("--shot" | "--size" | "--ppp" | "--wait" | "--hover" | "--click" | "--sweep")) => {
                 let flag = flag.to_string();
@@ -93,19 +115,36 @@ fn parse_args() -> Args {
     args
 }
 
+/// `--scan docs` as a whole path, which the menus hand to other programs.
+fn whole(path: PathBuf) -> PathBuf {
+    match path.to_str() {
+        // The drive, not the folder last open on it.
+        Some(drive) if cfg!(windows) && drive.len() == 2 && drive.ends_with(':') => format!("{drive}\\").into(),
+        _ => std::path::absolute(&path).unwrap_or(path),
+    }
+}
+
 fn main() {
     let args = parse_args();
     #[cfg(feature = "shot")]
     let mut args = args;
-    i18n::init(args.lang.as_deref());
+    let over = |mut s: settings::Settings| {
+        s.lang = args.lang.unwrap_or(s.lang);
+        s.theme = args.theme.unwrap_or(s.theme);
+        s
+    };
     #[cfg(feature = "shot")]
     if let Some(shot) = args.shot.take() {
-        if let Err(e) = shot::run(args, shot) {
+        let settings = over(Default::default());
+        if let Err(e) = shot::run(args, shot, settings) {
             eprintln!("fatshame: {e}");
             std::process::exit(1);
         }
         return;
     }
+    let settings = over(settings::Settings::load());
+    let saves = args.lang.is_none() && args.theme.is_none();
+    let args = Args { scan: args.scan.map(whole), ..args };
     let viewport = window::chrome(egui::ViewportBuilder::default())
         .with_title("fatshame")
         .with_app_id("fatshame")
@@ -120,12 +159,24 @@ fn main() {
         viewport,
         Box::new(move |ctx| {
             theme::fonts::install(ctx);
-            theme::style::apply(ctx);
-            app::App::new(ctx, args)
+            app::App::new(ctx, args, settings, saves)
         }),
     );
     if let Err(e) = started {
         eprintln!("fatshame: {e}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_scan_starts_on_a_whole_path() {
+        assert_eq!(whole("docs".into()), std::env::current_dir().unwrap().join("docs"));
+        if cfg!(windows) {
+            assert_eq!(whole("C:".into()), PathBuf::from("C:\\"));
+        }
     }
 }

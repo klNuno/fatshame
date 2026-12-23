@@ -4,7 +4,7 @@
 //! Adapted from accshift (MIT), https://github.com/klNuno/accshift
 
 use egui::epaint::{PathShape, PathStroke};
-use egui::{pos2, vec2, Color32, CornerRadius, Painter, Pos2, Rect, Stroke, StrokeKind};
+use egui::{Color32, CornerRadius, Painter, Pos2, Rect, Stroke, vec2};
 
 /// A chevron pointing right, or down when `open` (0..1 animates between).
 pub fn chevron(p: &Painter, center: Pos2, size: f32, open: f32, color: Color32) {
@@ -37,18 +37,6 @@ pub fn refresh(p: &Painter, rect: Rect, color: Color32) {
     p.add(PathShape::line(head, PathStroke::new(1.8, color)));
 }
 
-/// A left arrow.
-pub fn back(p: &Painter, rect: Rect, color: Color32) {
-    let c = rect.center();
-    let s = rect.width().min(rect.height()) * 0.32;
-    let stroke = Stroke::new(1.8, color);
-    p.line_segment([c + vec2(s, 0.0), c + vec2(-s, 0.0)], stroke);
-    p.add(PathShape::line(
-        vec![c + vec2(-s * 0.1, -s * 0.9), c + vec2(-s, 0.0), c + vec2(-s * 0.1, s * 0.9)],
-        PathStroke::new(1.8, color),
-    ));
-}
-
 /// A plus sign.
 pub fn plus(p: &Painter, rect: Rect, color: Color32) {
     let c = rect.center();
@@ -58,38 +46,6 @@ pub fn plus(p: &Painter, rect: Rect, color: Color32) {
     p.line_segment([c - vec2(0.0, s), c + vec2(0.0, s)], stroke);
 }
 
-/// A lightning bolt, the fast engine.
-/// A lightning bolt, as two convex halves (a concave path feathers into spikes).
-pub fn bolt(p: &Painter, rect: Rect, color: Color32) {
-    let s = rect.width().min(rect.height());
-    let o = rect.center() - vec2(s, s) * 0.5;
-    let at = |x: f32, y: f32| o + vec2(x, y) * s;
-    p.add(PathShape::convex_polygon(
-        vec![at(0.58, 0.04), at(0.20, 0.56), at(0.47, 0.56), at(0.53, 0.42)],
-        color,
-        Stroke::NONE,
-    ));
-    p.add(PathShape::convex_polygon(
-        vec![at(0.53, 0.42), at(0.47, 0.56), at(0.40, 0.96), at(0.80, 0.42)],
-        color,
-        Stroke::NONE,
-    ));
-}
-
-/// A drive: a rounded slab with a status light.
-pub fn drive(p: &Painter, rect: Rect, color: Color32, light: Color32) {
-    let s = rect.width().min(rect.height());
-    let r = Rect::from_center_size(rect.center(), vec2(s, s * 0.62));
-    p.rect_stroke(r, CornerRadius::same(4), Stroke::new(1.8, color), StrokeKind::Inside);
-    let y = r.center().y;
-    p.line_segment(
-        [pos2(r.min.x + s * 0.16, y), pos2(r.min.x + s * 0.5, y)],
-        Stroke::new(1.8, color),
-    );
-    p.circle_filled(pos2(r.max.x - s * 0.2, y), s * 0.07, light);
-}
-
-/// The small "i" of a details tooltip.
 /// A shield: the elevation mark.
 pub fn shield(p: &Painter, rect: Rect, color: Color32) {
     let s = rect.width().min(rect.height());
@@ -130,14 +86,6 @@ pub fn lock(p: &Painter, rect: Rect, color: Color32) {
     p.rect_filled(Rect::from_min_max(at(0.14, 0.46), at(0.86, 0.96)), CornerRadius::same(2), color);
 }
 
-pub fn info(p: &Painter, rect: Rect, color: Color32) {
-    let c = rect.center();
-    let r = rect.width().min(rect.height()) * 0.5 - 1.0;
-    p.circle_stroke(c, r, Stroke::new(1.2, color));
-    p.line_segment([c + vec2(0.0, -r * 0.05), c + vec2(0.0, r * 0.5)], Stroke::new(1.5, color));
-    p.circle_filled(c + vec2(0.0, -r * 0.45), 1.1, color);
-}
-
 /// A cross.
 pub fn close(p: &Painter, rect: Rect, color: Color32) {
     let c = rect.center();
@@ -145,4 +93,55 @@ pub fn close(p: &Painter, rect: Rect, color: Color32) {
     let stroke = Stroke::new(1.8, color);
     p.line_segment([c + vec2(-s, -s), c + vec2(s, s)], stroke);
     p.line_segment([c + vec2(s, -s), c + vec2(-s, s)], stroke);
+}
+
+/// An arrow pointing up.
+pub fn up(p: &Painter, rect: Rect, color: Color32) {
+    let at = grid(rect);
+    let stroke = Stroke::new(1.6, color);
+    p.line_segment([at(8.0, 13.0), at(8.0, 3.2)], stroke);
+    p.add(PathShape::line(vec![at(3.8, 7.2), at(8.0, 3.0), at(12.2, 7.2)], PathStroke::new(1.6, color)));
+}
+
+/// A gear: a hub and eight teeth.
+pub fn gear(p: &Painter, rect: Rect, color: Color32) {
+    let at = grid(rect);
+    let s = rect.width() / 16.0;
+    p.circle_stroke(at(8.0, 8.0), 3.6 * s, Stroke::new(1.6, color));
+    for i in 0..8 {
+        let (y, x) = (i as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+        p.line_segment([at(8.0 + x * 4.6, 8.0 + y * 4.6), at(8.0 + x * 6.7, 8.0 + y * 6.7)], Stroke::new(1.9, color));
+    }
+}
+
+/// A magnifying glass.
+pub fn search(p: &Painter, rect: Rect, color: Color32) {
+    let at = grid(rect);
+    p.circle_stroke(at(7.0, 7.0), 4.2 * rect.width() / 16.0, Stroke::new(1.6, color));
+    p.line_segment([at(10.2, 10.2), at(13.6, 13.6)], Stroke::new(1.8, color));
+}
+
+/// A bin.
+pub fn trash(p: &Painter, rect: Rect, color: Color32) {
+    let at = grid(rect);
+    let (thin, line) = (Stroke::new(1.4, color), PathStroke::new(1.5, color));
+    p.line_segment([at(2.8, 4.2), at(13.2, 4.2)], Stroke::new(1.5, color));
+    p.add(PathShape::line(vec![at(6.0, 4.2), at(6.0, 2.4), at(10.0, 2.4), at(10.0, 4.2)], line.clone()));
+    p.add(PathShape::line(vec![at(4.0, 4.4), at(4.6, 13.6), at(11.4, 13.6), at(12.0, 4.4)], line));
+    p.line_segment([at(6.7, 6.8), at(6.9, 11.4)], thin);
+    p.line_segment([at(9.3, 6.8), at(9.1, 11.4)], thin);
+}
+
+/// Points of a 16 by 16 drawing in `rect`.
+fn grid(rect: Rect) -> impl Fn(f32, f32) -> Pos2 {
+    let s = rect.width().min(rect.height()) / 16.0;
+    let o = rect.center() - vec2(8.0, 8.0) * s;
+    move |x, y| o + vec2(x, y) * s
+}
+
+/// A folder.
+pub fn folder(p: &Painter, rect: Rect, color: Color32) {
+    let at = grid(rect);
+    let pts = vec![at(1.5, 3.0), at(6.4, 3.0), at(8.2, 5.0), at(14.5, 5.0), at(14.5, 13.0), at(1.5, 13.0)];
+    p.add(PathShape::closed_line(pts, PathStroke::new(1.4, color)));
 }

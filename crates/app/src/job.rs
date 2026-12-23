@@ -6,15 +6,14 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use fatshame_scan::{scan, Engine, Entry, ExtStat, Progress, Scan, ScanOptions, Tree, flags};
+use fatshame_scan::{scan, Engine, Entry, Progress, Scan, ScanOptions, Tree, flags};
 
 use crate::category;
 
-/// A finished scan with the per-node categories and the extension table.
+/// A finished scan with the category of every node.
 pub struct Loaded {
     pub scan: Scan,
     pub cats: Vec<u8>,
-    pub exts: Vec<ExtStat>,
 }
 
 pub enum Outcome {
@@ -50,7 +49,7 @@ impl Job {
         Job::spawn(path, ctx, move |p| {
             let options = ScanOptions { engine: Engine::Auto, threads: 0 };
             match scan(&root, &options, p) {
-                Ok(scan) => Outcome::Done(Box::new(prepare(scan))),
+                Ok(scan) => prepare(scan, p),
                 Err(e) => Outcome::Failed(e.to_string()),
             }
         })
@@ -66,7 +65,7 @@ impl Job {
             let mut tree = demo_tree(root, nodes, p);
             tree.finish();
             let scan = Scan { tree, engine: Engine::Walk, elapsed: clock.elapsed(), denied: 0 };
-            Outcome::Done(Box::new(prepare(scan)))
+            prepare(scan, p)
         })
     }
 
@@ -130,10 +129,11 @@ impl Job {
     }
 }
 
-fn prepare(scan: Scan) -> Loaded {
-    let cats = category::categorize(&scan.tree);
-    let exts = scan.tree.extensions();
-    Loaded { scan, cats, exts }
+fn prepare(scan: Scan, progress: &Progress) -> Outcome {
+    match category::categorize(&scan.tree, &|| progress.cancelled()) {
+        Some(cats) => Outcome::Done(Box::new(Loaded { scan, cats })),
+        None => Outcome::Cancelled,
+    }
 }
 
 /// Folders of 4 to 40 entries, 6 levels deep, files with a spread of sizes

@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-pub use tree::{flags, Entry, ExtStat, Node, NodeId, Tree, NONE};
+pub use tree::{flags, Entry, Node, NodeId, Tree, NONE};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Engine {

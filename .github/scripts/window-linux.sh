@@ -23,18 +23,18 @@ fail() { echo "FAIL: $*"; import -window root "$out/failed.png" || true; exit 1;
 shot() { import -window root "$out/$1.png"; }
 geo() { eval "$(xdotool getwindowgeometry --shell "$wid")"; }
 maximized() { xprop -id "$wid" _NET_WM_STATE | grep -q _NET_WM_STATE_MAXIMIZED_VERT; }
-# Caption buttons, from the window's right edge: 52 px close, 32 px each
-# for maximize and minimize, 24 px high, 8 px margin (2 when maximized).
+# Caption buttons of the base theme, from the window's right edge: close,
+# maximize, minimize, 46 px each over the bar's 44 px.
 button() {
     geo
-    local margin=8
-    maximized && margin=2
     case $1 in
-        close) echo $((X + WIDTH - margin - 26)) $((Y + 12)) ;;
-        maximize) echo $((X + WIDTH - margin - 52 - 16)) $((Y + 12)) ;;
-        minimize) echo $((X + WIDTH - margin - 84 - 16)) $((Y + 12)) ;;
+        close) echo $((X + WIDTH - 23)) $((Y + 22)) ;;
+        maximize) echo $((X + WIDTH - 69)) $((Y + 22)) ;;
+        minimize) echo $((X + WIDTH - 115)) $((Y + 22)) ;;
     esac
 }
+# A free place on the title bar: left of the gear, which the tabs leave clear.
+bar() { geo; echo $((X + WIDTH - 138 - 58)) $((Y + 22)); }
 click() { xdotool mousemove "$1" "$2" sleep 0.3 click 1; sleep 1.5; }
 drag() {
     local x=$1 y=$2 dx=$3 dy=$4
@@ -68,17 +68,17 @@ echo "restored"
 
 geo
 x0=$X y0=$Y
-drag $((X + 400)) $((Y + 18)) 120 80
+drag $(bar) 120 80
 geo
 [ $((X - x0)) -ge 100 ] && [ $((Y - y0)) -ge 60 ] || fail "the title bar drag moved the window from $x0,$y0 to $X,$Y"
 echo "dragged: $x0,$y0 -> $X,$Y"
 
-xdotool mousemove $((X + 400)) $((Y + 18)) click --repeat 2 --delay 120 1
+xdotool mousemove $(bar) click --repeat 2 --delay 120 1
 sleep 1.5
 maximized || fail "a double click on the title bar did not maximize"
 echo "double click maximized"
 geo
-xdotool mousemove $((X + 400)) $((Y + 18)) click --repeat 2 --delay 120 1
+xdotool mousemove $(bar) click --repeat 2 --delay 120 1
 sleep 1.5
 maximized && fail "a second double click did not restore"
 

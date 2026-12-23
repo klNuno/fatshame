@@ -1,161 +1,255 @@
-//! Home: every drive as a glass sphere filled to how full it is, and an
-//! empty one to pick a folder. One click scans.
+//! Home: every drive as a bar, as long as the drive is big and filled to
+//! how full it is. One click scans, or shows the result kept in memory.
 
-use egui::{Align2, Pos2, Rect, Sense, Ui, pos2, vec2};
+use std::path::Path;
+
+use egui::{Align2, CursorIcon, Rect, Response, ScrollArea, Sense, Ui, pos2, vec2};
 
 use crate::app::Action;
 use crate::drives::{Drive, EngineGuess};
-use crate::fmt;
-use crate::gloss;
 use crate::i18n::t;
-use crate::screens::sidebar;
-use crate::theme::{PALETTE as P, icons, motion, text};
-use crate::widgets::{self, font, semi};
+use crate::theme::{icons, pal, text};
+use crate::widgets::{self, Icon, font, hint, semi};
+use crate::{fmt, skin};
 
-pub fn show(ui: &mut Ui, drives: &[Drive], admin: bool, born: f64) -> Option<Action> {
+/// A bar's height, and the shortest one: its texts need the room.
+pub const BAR: f32 = 58.0;
+const SHORTEST: f32 = 250.0;
+/// The line over a drive's bar.
+const OVER: f32 = 32.0;
+
+/// Left and right of a page's column.
+pub fn margin(width: f32) -> f32 {
+    (width * 0.06).clamp(24.0, 72.0)
+}
+
+pub struct Home<'a> {
+    pub drives: &'a [Drive],
+    pub admin: bool,
+    /// Offer the access a full scan needs.
+    pub offer_elevate: bool,
+    /// The folder whose result is kept: it opens without a scan.
+    pub kept: Option<&'a Path>,
+}
+
+pub fn show(ui: &mut Ui, s: &Home) -> Option<Action> {
     let mut action = None;
     let full = ui.max_rect();
-    let p = ui.painter().clone();
-    let enter = widgets::entrance(ui, born, 0.0);
-
-    let left = full.min.x + 28.0;
-    let top = full.min.y + 34.0;
-    let lift = (1.0 - enter) * 10.0;
-    widgets::heavy(&p, pos2(left, top + lift), Align2::LEFT_TOP, t().tagline, text::HERO + 4.0, widgets::with_alpha(P.fg, enter));
-    p.text(pos2(left + 1.0, top + 50.0 + lift), Align2::LEFT_TOP, t().home_hint, font(text::LABEL), widgets::with_alpha(P.fg_muted, enter));
-
-    // The spheres, in rows, centred in what is left.
-    let area = Rect::from_min_max(pos2(full.min.x + 20.0, top + 96.0), pos2(full.max.x - 20.0, full.max.y - 20.0));
-    let items = drives.len() + 1;
-    let label_h = 78.0;
-    let gap = 28.0;
-    let (cols, d) = fit(items, area.width(), area.height(), label_h, gap);
-    let rows = items.div_ceil(cols);
-    let block_h = rows as f32 * (d + label_h) + (rows - 1) as f32 * gap;
-    let y0 = area.min.y + ((area.height() - block_h) * 0.42).max(0.0);
-    let time = ui.input(|i| i.time) as f32;
-    for i in 0..items {
-        let (row, col) = (i / cols, i % cols);
-        let in_row = if row + 1 == rows { items - row * cols } else { cols };
-        let row_w = in_row as f32 * d + (in_row - 1) as f32 * (gap + 24.0);
-        let x = area.center().x - row_w * 0.5 + col as f32 * (d + gap + 24.0);
-        let y = y0 + row as f32 * (d + label_h + gap);
-        let cell = Rect::from_min_size(pos2(x, y), vec2(d, d + label_h));
-        let a = widgets::entrance(ui, born, 0.06 + i as f64 * 0.05);
-        let cell = cell.translate(vec2(0.0, (1.0 - a) * 14.0));
-        let clicked = match drives.get(i) {
-            Some(drive) => drive_sphere(ui, cell, d, drive, admin, a, time, i),
-            None => pick_sphere(ui, cell, d, a),
+    let side = margin(full.width());
+    ScrollArea::vertical().id_salt("home").auto_shrink([false, false]).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let width = full.width() - 2.0 * side;
+        // Room above the title: less of it in a low window, where the bars
+        // shrink too, so that the last rows show without a scroll.
+        let top = (full.height() * 0.085).clamp(20.0, 64.0);
+        let n = s.drives.len() as f32;
+        let column = width.min(560.0);
+        let offer = s.offer_elevate.then(|| ui.painter().layout(t().admin_hint.to_owned(), font(text::BODY), pal().muted, column));
+        let kept = s.kept.filter(|&k| s.drives.iter().all(|d| d.path != k));
+        let whole = |(top, bar, gap): (f32, f32, f32)| {
+            let kept = if kept.is_some() { bar + 14.0 } else { 0.0 };
+            let elevate = offer.as_ref().map_or(0.0, |hint| gap + 44.0 + hint.size().y);
+            top + 42.0 + gap + n * (OVER + bar + gap) + kept + bar + elevate
         };
-        if clicked {
-            action = match drives.get(i) {
-                Some(drive) => Some(Action::Scan(drive.path.clone())),
-                None => rfd::FileDialog::new().pick_folder().map(Action::Scan),
-            };
+        let sizes = [(top, BAR, 26.0), (top, 40.0, 14.0), (20.0, 40.0, 10.0)];
+        let (top, bar, gap) = sizes.into_iter().find(|&s| whole(s) <= full.height()).unwrap_or(sizes[2]);
+        ui.add_space(top);
+        let row = |ui: &mut Ui, w: f32, h: f32| {
+            let (r, resp) = ui.allocate_exact_size(vec2(full.width(), h), Sense::hover());
+            (Rect::from_min_size(pos2(full.min.x + side, r.min.y), vec2(w, h)), resp)
+        };
+        let (title, _) = row(ui, width, 38.0);
+        skin::halo_text(ui.painter(), title.left_top(), Align2::LEFT_TOP, t().home_title, semi(text::HERO), pal().fg);
+        ui.add_space(gap + 4.0);
+
+        if s.drives.is_empty() {
+            let (r, _) = row(ui, width, 40.0);
+            skin::halo_text(ui.painter(), r.left_top(), Align2::LEFT_TOP, t().no_drives, font(text::LABEL), pal().muted);
         }
-    }
+        let biggest = s.drives.iter().map(|d| d.total).max().unwrap_or(0).max(1);
+        for drive in s.drives {
+            let w = (width * (drive.total as f64 / biggest as f64) as f32).max(SHORTEST).min(width).round();
+            let (r, _) = row(ui, w, OVER + bar);
+            if drive_bar(ui, r, drive, s) {
+                action = Some(Action::Open(drive.path.clone()));
+            }
+            ui.add_space(gap);
+        }
+
+        // A result of a folder that is no drive has its own way back.
+        if let Some(kept) = kept {
+            let (r, _) = row(ui, column, bar);
+            if slot(ui, r, "kept", icons::folder, &kept.display().to_string(), t().result_kept, true).clicked() {
+                action = Some(Action::Open(kept.to_owned()));
+            }
+            ui.add_space(14.0);
+        }
+        let (r, _) = row(ui, column, bar);
+        if slot(ui, r, "pick", icons::plus, t().pick_folder, t().pick_folder_hint, false).clicked() {
+            action = Some(Action::Pick);
+        }
+        if let Some(hint) = &offer {
+            ui.add_space(gap);
+            let (r, _) = row(ui, column, 44.0 + hint.size().y);
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r).id_salt("elevate"));
+            if widgets::button(&mut child, t().restart_admin, Some(icons::shield), None).clicked() {
+                action = Some(Action::Elevate);
+            }
+            let at = pos2(r.min.x, r.min.y + 42.0);
+            for (k, line) in hint.rows.iter().enumerate() {
+                let y = at.y + k as f32 * line.size.y;
+                skin::halo_text(ui.painter(), pos2(at.x, y), Align2::LEFT_TOP, line.text().trim_end(), font(text::BODY), pal().muted);
+            }
+        }
+        ui.add_space(24.0);
+    });
     action
 }
 
-/// Columns and sphere diameter for `items` spheres in `w` x `h`.
-fn fit(items: usize, w: f32, h: f32, label_h: f32, gap: f32) -> (usize, f32) {
-    let mut best = (1, 60.0f32);
-    for cols in 1..=items.min(5) {
-        let rows = items.div_ceil(cols);
-        let by_w = (w - (cols - 1) as f32 * (gap + 24.0)) / cols as f32;
-        let by_h = (h - rows as f32 * label_h - (rows - 1) as f32 * gap) / rows as f32;
-        let d = by_w.min(by_h).min(230.0);
-        if d > best.1 {
-            best = (cols, d);
-        }
+/// Why the scan of a drive goes fast or not.
+fn why(guess: EngineGuess) -> &'static str {
+    match guess {
+        EngineGuess::Fast => t().why_fast,
+        EngineGuess::WalkNotAdmin => t().why_walk_admin,
+        EngineGuess::WalkFileSystem => t().why_walk_fs,
+        EngineGuess::WalkOs => t().why_walk_os,
     }
-    best
 }
 
-#[allow(clippy::too_many_arguments)]
-fn drive_sphere(ui: &mut Ui, cell: Rect, d: f32, drive: &Drive, admin: bool, a: f32, time: f32, i: usize) -> bool {
-    let sphere = Rect::from_min_size(cell.min, vec2(d, d));
-    let resp = ui.interact(sphere, ui.scope_id().with(("sphere", i)), Sense::click());
-    let hover = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), motion::HOVER * 2.0);
-    // The liquid only moves under the pointer: a still home costs no frames.
-    let wave_t = if hover > 0.0 {
-        ui.ctx().request_repaint();
-        time
-    } else {
-        0.0
-    };
-    let p = ui.painter().clone();
+/// The drive's name and what is free over its bar; true when clicked.
+fn drive_bar(ui: &mut Ui, r: Rect, drive: &Drive, s: &Home) -> bool {
+    let c = pal();
+    let bar = Rect::from_min_max(pos2(r.min.x, r.min.y + OVER), r.max);
+    let resp = ui.interact(r, ui.scope_id().with(("drive", &drive.path)), Sense::click());
+    let hover = widgets::hover(ui, &resp, resp.hovered() || resp.has_focus());
     let used = drive.total.saturating_sub(drive.free);
     let frac = if drive.total > 0 { used as f32 / drive.total as f32 } else { 0.0 };
-    let c = sphere.center();
-    let r = d * 0.5 * (1.0 + 0.03 * hover);
-    let mut halo = egui::Mesh::default();
-    gloss::glow(&mut halo, c + vec2(0.0, r * 0.95), r * 0.9, r * 0.16, 0.0, gloss::alpha(P.glow_a, 0.35 * a));
-    p.add(egui::Shape::mesh(halo));
-    let liquid = if frac > 0.9 { P.liquid_full } else { P.liquid };
-    let mut painter = p.clone();
-    painter.set_opacity(a);
-    gloss::sphere(&painter, c, r, frac, liquid, wave_t);
-    let name_size = fit_size(ui, &drive.name, (d * 0.17).clamp(20.0, 40.0), r * 1.5);
-    widgets::heavy_on_color(&painter, c - vec2(0.0, r * 0.12), Align2::CENTER_CENTER, &drive.name, name_size, P.fg);
-    widgets::heavy_on_color(
-        &painter,
-        c + vec2(0.0, r * 0.2),
-        Align2::CENTER_CENTER,
-        &fmt::percent(used, drive.total.max(1)),
-        (d * 0.09).clamp(13.0, 20.0),
-        P.fg,
-    );
+    let color = if frac > 0.9 { c.full_bar } else { c.used };
 
-    let below = sphere.max.y + 14.0;
-    let label = if drive.label.is_empty() { drive.fs.clone() } else { drive.label.clone() };
-    painter.text(pos2(c.x, below), Align2::CENTER_TOP, label, semi(text::BODY), P.fg);
-    let free = t().free_of.replace("{free}", &fmt::bytes(drive.free)).replace("{total}", &fmt::bytes(drive.total));
-    painter.text(pos2(c.x, below + 21.0), Align2::CENTER_TOP, free, font(text::SMALL + 0.5), P.fg_muted);
-    engine_line(ui, &painter, pos2(c.x, below + 48.0), drive.engine(admin), i);
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
-}
-
-fn engine_line(ui: &mut Ui, p: &egui::Painter, at: Pos2, guess: EngineGuess, i: usize) {
-    let (label, why) = sidebar::engine_text(guess);
-    let fast = guess == EngineGuess::Fast;
-    let color = if fast { P.accent_light } else { P.fg_subtle };
-    let f = font(text::SMALL + 0.5);
-    let tw = widgets::text_width(ui, label, f.clone());
-    let icon_w = if fast { 16.0 } else { 0.0 };
-    let total = icon_w + tw + 22.0;
-    let mut x = at.x - total * 0.5;
-    if fast {
-        icons::bolt(p, Rect::from_center_size(pos2(x + 6.0, at.y), vec2(12.0, 12.0)), color);
-        x += icon_w;
+    // The line over the bar: what is free keeps its place on the right, the
+    // name gives way, then the label.
+    let base = bar.min.y - 10.0;
+    let p = ui.painter();
+    let (big, quiet, strong) = (semi(text::TITLE), font(text::LABEL - 1.0), semi(text::LABEL - 1.0));
+    let free = t().free.replace("{n}", "\u{0}");
+    let (before, after) = free.split_once('\u{0}').unwrap_or(("", ""));
+    let mut right = bar.max.x;
+    for (s, font, color) in [(after, &quiet, c.muted), (&fmt::bytes(drive.free), &strong, c.fg), (before, &quiet, c.muted)] {
+        if !s.is_empty() {
+            right = skin::halo_text(p, pos2(right, base), Align2::RIGHT_BOTTOM, s, font.clone(), color).min.x;
+        }
     }
-    p.text(pos2(x, at.y), Align2::LEFT_CENTER, label, f, color);
-    let dot = Rect::from_center_size(pos2(x + tw + 14.0, at.y), vec2(16.0, 16.0));
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(dot).id_salt(("engine", i)));
-    widgets::info_dot(&mut child, why);
+    let name = widgets::Ruler::new(ui.ctx(), big.clone()).fit_end(&drive.name, right - bar.min.x - 14.0);
+    let mut x = skin::halo_text(p, pos2(bar.min.x, base + 3.0), Align2::LEFT_BOTTOM, &name, big, c.fg).max.x + 10.0;
+    let label = if drive.label.is_empty() { &drive.fs } else { &drive.label };
+    let label = widgets::fit(ui, label, &quiet, right - x - 14.0);
+    if !label.is_empty() {
+        x = skin::halo_text(p, pos2(x, base), Align2::LEFT_BOTTOM, &label, quiet.clone(), c.muted).max.x + 12.0;
+    }
+    if s.kept == Some(drive.path.as_path()) && right - x - 14.0 > widgets::text_width(ui.ctx(), t().result_kept, strong.clone()) {
+        skin::halo_text(p, pos2(x, base), Align2::LEFT_BOTTOM, t().result_kept, strong, c.accent);
+    }
+
+    skin::tank(p, bar, (0.0, frac), color, hover);
+    // What is used, on the filled part, or past it when that is too short.
+    let says = fmt::bytes(used);
+    let size = semi(text::LABEL);
+    let filled = skin::tank_fill(bar, (0.0, frac)).max.x;
+    let inside = filled > bar.min.x + 28.0 + widgets::text_width(ui.ctx(), &says, size.clone());
+    if inside {
+        skin::tank_text(p, pos2(bar.min.x + 18.0, bar.center().y), Align2::LEFT_CENTER, &says, size);
+    } else {
+        p.text(pos2(filled + 14.0, bar.center().y), Align2::LEFT_CENTER, &says, size, c.fg);
+    }
+    let resp = resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_ui(|ui| {
+        let title = [&drive.name, &drive.label, &drive.fs].into_iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(", ");
+        hint(ui, &title, why(drive.engine(s.admin)));
+    });
+    resp.clicked()
 }
 
-fn pick_sphere(ui: &mut Ui, cell: Rect, d: f32, a: f32) -> bool {
-    let sphere = Rect::from_min_size(cell.min, vec2(d, d));
-    let resp = ui.interact(sphere, ui.scope_id().with("pick-sphere"), Sense::click());
-    let hover = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), motion::HOVER * 2.0);
-    let mut p = ui.painter().clone();
-    p.set_opacity(a);
-    let c = sphere.center();
-    let r = d * 0.5 * (0.9 + 0.03 * hover);
-    gloss::sphere(&p, c, r, 0.0, P.liquid, 0.0);
-    let k = (d * 0.16).clamp(22.0, 40.0);
-    icons::plus(&p, Rect::from_center_size(c, vec2(k, k)), widgets::with_alpha(P.fg, 0.75 + 0.25 * hover));
-    let below = sphere.max.y + 14.0;
-    p.text(pos2(c.x, below), Align2::CENTER_TOP, t().pick_folder, semi(text::BODY), P.fg);
-    let g = p.layout(t().pick_folder_hint.to_owned(), font(text::SMALL + 0.5), P.fg_muted, d + 40.0);
-    let gw = g.size().x;
-    p.galley(pos2(c.x - gw * 0.5, below + 21.0), g, P.fg_muted);
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+/// A row that is no drive: an icon, a name and what it is.
+fn slot(ui: &mut Ui, r: Rect, salt: &str, icon: Icon, name: &str, says: &str, solid: bool) -> Response {
+    let c = pal();
+    let resp = ui.interact(r, ui.scope_id().with(salt), Sense::click());
+    let hover = widgets::hover(ui, &resp, resp.hovered() || resp.has_focus());
+    let p = ui.painter();
+    skin::slot(p, r, solid, hover);
+    icon(p, Rect::from_center_size(pos2(r.min.x + 25.0, r.center().y), vec2(17.0, 17.0)), c.fg);
+    let (strong, quiet) = (semi(text::LABEL - 1.0), font(text::LABEL - 1.0));
+    let x = r.min.x + 45.0;
+    let says_w = widgets::text_width(ui.ctx(), says, quiet.clone());
+    let name = widgets::Ruler::new(ui.ctx(), strong.clone()).fit_end(name, r.max.x - x - says_w - 30.0);
+    let end = p.text(pos2(x, r.center().y), Align2::LEFT_CENTER, name, strong, c.fg).max.x;
+    p.text(pos2(end + 12.0, r.center().y), Align2::LEFT_CENTER, says, quiet, if solid { c.accent } else { c.muted });
+    resp.on_hover_cursor(CursorIcon::PointingHand)
 }
 
-/// The biggest size up to `max` at which `s` fits in `width`.
-fn fit_size(ui: &Ui, s: &str, max: f32, width: f32) -> f32 {
-    let w = widgets::text_width(ui, s, semi(max));
-    if w <= width { max } else { (max * width / w).max(11.0) }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Pos2, Shape};
+
+    fn drive(name: &str, total: u64, free: u64) -> Drive {
+        Drive { path: name.into(), name: name.into(), label: "A label that is rather long".into(), fs: "NTFS".into(), total: total << 30, free: free << 30 }
+    }
+
+    fn draw(home: &Home, size: egui::Vec2, click: Option<Pos2>) -> (Option<Action>, Vec<(String, Rect)>) {
+        let ctx = egui::Context::default();
+        crate::theme::fonts::install(&ctx);
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        let steps = match click {
+            None => vec![vec![]],
+            Some(at) => vec![vec![], vec![egui::Event::PointerMoved(at)], vec![button(at, true)], vec![button(at, false)]],
+        };
+        let (mut action, mut texts) = (None, Vec::new());
+        for events in steps {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| action = show(ui, home).or(action.take()));
+            out.textures_delta.clear();
+            texts = out.shapes.iter().filter_map(|s| if let Shape::Text(t) = &s.shape { Some((t.galley.text().to_owned(), t.visual_bounding_rect())) } else { None }).collect();
+        }
+        (action, texts)
+    }
+
+    #[test]
+    fn a_small_drive_beside_a_big_one_keeps_its_texts_apart() {
+        crate::i18n::set(crate::i18n::Lang::Fr);
+        let drives = [drive("C:", 8000, 900), drive("E:", 60, 50)];
+        let home = Home { drives: &drives, admin: false, offer_elevate: true, kept: Some(Path::new("E:")) };
+        for width in [760.0, 1280.0] {
+            let (_, texts) = draw(&home, vec2(width, 760.0), None);
+            assert!(texts.iter().any(|t| t.0.contains("50.0") || t.0.contains("50,0")), "{texts:?}");
+            for (i, (a, ra)) in texts.iter().enumerate() {
+                assert!(ra.max.x <= width && ra.min.x >= 0.0, "{a} leaves the window");
+                for (b, rb) in &texts[i + 1..] {
+                    let both = ra.intersect(*rb);
+                    assert!(both.width() < 1.0 || both.height() < 6.0, "{a:?} runs into {b:?} at {width}: {texts:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn three_drives_and_the_folder_row_fit_the_smallest_window() {
+        let drives = [drive("C:", 1000, 400), drive("D:", 2000, 60), drive("E:", 500, 170)];
+        let height = 480.0 - 44.0;
+        for (offer_elevate, what) in [(false, t().pick_folder), (true, t().admin_hint.split(' ').next().unwrap())] {
+            let (_, texts) = draw(&Home { drives: &drives, admin: false, offer_elevate, kept: None }, vec2(760.0, height), None);
+            let last = texts.iter().rfind(|x| x.0.starts_with(what)).unwrap_or_else(|| panic!("no {what}: {texts:?}")).1;
+            assert!(last.max.y < height, "{last:?} is under the edge");
+        }
+    }
+
+    #[test]
+    fn a_click_opens_the_drive_or_the_kept_folder() {
+        let drives = [drive("C:", 500, 100)];
+        let home = Home { drives: &drives, admin: false, offer_elevate: false, kept: Some(Path::new("/some/folder")) };
+        let size = vec2(1000.0, 700.0);
+        let (_, texts) = draw(&home, size, None);
+        let at = |what: &str| texts.iter().find(|t| t.0 == what).unwrap_or_else(|| panic!("no {what}: {texts:?}")).1.center();
+        assert!(matches!(draw(&home, size, Some(at("C:"))).0, Some(Action::Open(p)) if p == Path::new("C:")));
+        assert!(matches!(draw(&home, size, Some(at("/some/folder"))).0, Some(Action::Open(p)) if p == Path::new("/some/folder")));
+        assert!(matches!(draw(&home, size, Some(at(t().pick_folder))).0, Some(Action::Pick)));
+    }
 }

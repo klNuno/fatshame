@@ -2,7 +2,7 @@
 
 See what fills your disk. Fast, free and open source.
 
-fatshame scans a whole drive in a couple of seconds and shows where the space went: every folder as a bubble holding its content, sized by what it takes on disk, with the whole tree to browse beside it and file types in a second tab. No freemium tier, no nag screen.
+fatshame scans a whole drive in a couple of seconds and shows where the space went: a map where every file is a rectangle as big as the room it takes on disk, inside its folders, with the whole tree beside it and the file types along the bottom. No freemium tier, no nag screen.
 
 ## Speed
 
@@ -21,18 +21,21 @@ Peak memory of the command-line scanner: 267 MB on the system drive, 354 MB on t
 
 fatshame runs on Windows, macOS and Linux.
 
-- **Windows**: download `fatshame.exe`, run it, click a drive. Right-click it and choose "Run as administrator" for the fast scan; without admin rights it still works, with the folder walk. The button on the left offers to restart it as administrator.
-- **macOS**: open `fatshame.app` (not signed yet: right-click it, Open, the first time). Without Full Disk Access some folders stay closed and show as denied; the button on the left opens the system setting. Scanning the startup disk covers both its system and data volumes once.
+- **Windows**: download `fatshame.exe`, run it, click a drive. Right-click it and choose "Run as administrator" for the fast scan; without admin rights it still works, with the folder walk. A button on the drives page, and beside the path of a result, restarts it as administrator.
+- **macOS**: open `fatshame.app` (not signed yet: right-click it, Open, the first time). Without Full Disk Access some folders stay closed and show as locked; the button on the drives page opens the system setting. Scanning the startup disk covers both its system and data volumes once.
 - **Linux**: run the `fatshame` binary, or `packaging/linux/install.sh path/to/fatshame` for a menu entry. Each mounted file system shows as a drive; a scan stays on the file system it started on.
 
 Then:
 
-- Click a folder bubble to zoom in, Backspace or the back mouse button to go back up. A folder that holds little besides one subfolder shows as one bubble with both names.
-- The explorer beside the map follows it: it opens down to the folder in view, a click on a folder zooms there, the arrow opens or closes it without zooming.
-- Right-click a bubble or a row to show it in Explorer, the Finder or the file manager, or copy its path.
-- The interface follows your system language (English and French).
+- Click a folder on the map to zoom in, Backspace or the back mouse button to go back up. A folder that holds little besides one subfolder shows as one, with both names. What is too small to draw is counted in a striped tile.
+- The list beside the map follows it: a click on a folder zooms there, the arrow opens or closes it without zooming.
+- Search by name inside the folder in view, or switch to its 500 biggest files.
+- Click a type along the bottom to light it on the map and list its files, then an extension to narrow them down.
+- Right-click anything to show it in Explorer, the Finder or the file manager, copy its path, or move it to the trash. The trash always asks first, and system files and folders are left alone.
+- The drives are tabs in the title bar. The last result stays in memory while you look at the drives; F5 scans again and comes back to the same folder.
+- The gear holds the theme and the language (your system's, English or French). Two themes: a dark one, and OG, Frutiger Aero with its glass, gel and grass.
 
-The window draws its own Aero glass title bar: caption buttons on Windows and Linux, the system's traffic lights on macOS. It draws on the CPU, so it runs on machines without a graphics driver: virtual machines, remote desktop sessions, old PCs.
+It draws on the CPU, so it runs on machines without a graphics driver: virtual machines, remote desktop sessions, old PCs.
 
 ## Build
 

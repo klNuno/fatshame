@@ -206,14 +206,7 @@ impl Tree {
             parent.dirs += node.dirs + u32::from(node.is_dir());
             parent.modified = parent.modified.max(node.modified);
         }
-        for id in 0..n {
-            let range = start[id] as usize..start[id + 1] as usize;
-            let nodes = &self.nodes;
-            kids[range].sort_unstable_by(|&a, &b| {
-                let (a, b) = (&nodes[a as usize], &nodes[b as usize]);
-                b.alloc.cmp(&a.alloc).then(b.size.cmp(&a.size))
-            });
-        }
+        sort_children(&self.nodes, &start, &mut kids);
         self.kids = kids;
         self.start = start;
         // Growth slack of the build phase: up to half of each buffer.
@@ -269,44 +262,51 @@ impl Tree {
         path
     }
 
-    /// Bytes on disk and file count per extension (lowercase, without the
-    /// dot; "" for none), biggest first.
-    pub fn extensions(&self) -> Vec<ExtStat> {
-        let mut map: std::collections::HashMap<String, ExtStat> = std::collections::HashMap::new();
-        // Only what the root reaches, as the folder sums: not orphans or
-        // nodes on a parent cycle.
-        let mut folders = vec![0 as NodeId];
-        while let Some(folder) = folders.pop() {
-            for &id in self.children(folder) {
-                let node = &self.nodes[id as usize];
-                if node.is_dir() {
-                    folders.push(id);
-                    continue;
-                }
-                if node.flags & flags::SYNTHETIC != 0 {
-                    continue;
-                }
-                self.count_extension(&mut map, id);
-            }
+    /// Takes a node and all it holds out of the tree, once the disk no longer
+    /// has them: the folders above lose its bytes and counts and keep their
+    /// place by size. Node ids stay as they were; the ones removed are no
+    /// longer reached from the root. False for the root, or a node already out.
+    pub fn remove(&mut self, id: NodeId) -> bool {
+        let gone = self.nodes[id as usize];
+        if !self.finished || id == self.root() || gone.parent == NONE {
+            return false;
         }
-        let mut stats: Vec<_> = map.into_values().collect();
-        stats.sort_unstable_by_key(|s| std::cmp::Reverse(s.alloc));
-        stats
+        let Some(at) = self.place(gone.parent, id) else { return false };
+        self.kids.remove(at);
+        // Ranges lie in id order: every one past the parent's starts one earlier.
+        for start in &mut self.start[gone.parent as usize + 1..] {
+            *start -= 1;
+        }
+        self.nodes[id as usize].parent = NONE;
+        let mut up = gone.parent;
+        while up != NONE {
+            let node = &mut self.nodes[up as usize];
+            node.size = node.size.saturating_sub(gone.size);
+            node.alloc = node.alloc.saturating_sub(gone.alloc);
+            node.files = node.files.saturating_sub(gone.files);
+            node.dirs = node.dirs.saturating_sub(gone.dirs + u32::from(gone.is_dir()));
+            let parent = node.parent;
+            if parent != NONE {
+                self.sink(parent, up);
+            }
+            up = parent;
+        }
+        true
     }
 
-    fn count_extension(&self, map: &mut std::collections::HashMap<String, ExtStat>, id: NodeId) {
-        let node = &self.nodes[id as usize];
-        {
-            let name = self.name(id);
-            let ext = match name.rfind('.') {
-                Some(dot) if dot > 0 && dot + 1 < name.len() && name.len() - dot <= 16 => &name[dot + 1..],
-                _ => "",
-            };
-            let key = ext.to_ascii_lowercase();
-            let stat = map.entry(key).or_insert_with_key(|k| ExtStat { ext: k.clone(), ..Default::default() });
-            stat.size += node.size;
-            stat.alloc += node.alloc;
-            stat.files += 1;
+    /// Where `kid` sits in `kids`, among its parent's children.
+    fn place(&self, parent: NodeId, kid: NodeId) -> Option<usize> {
+        let first = self.start[parent as usize] as usize;
+        self.children(parent).iter().position(|&k| k == kid).map(|i| first + i)
+    }
+
+    /// Moves `kid`, which got smaller, past the siblings now bigger.
+    fn sink(&mut self, parent: NodeId, kid: NodeId) {
+        let Some(mut at) = self.place(parent, kid) else { return };
+        let end = self.start[parent as usize + 1] as usize;
+        while at + 1 < end && biggest_first(&self.nodes, self.kids[at], self.kids[at + 1]).is_gt() {
+            self.kids.swap(at, at + 1);
+            at += 1;
         }
     }
 
@@ -316,12 +316,43 @@ impl Tree {
     }
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct ExtStat {
-    pub ext: String,
-    pub size: u64,
-    pub alloc: u64,
-    pub files: u64,
+/// The order of a folder's children: bytes on disk, then bytes.
+fn biggest_first(nodes: &[Node], a: NodeId, b: NodeId) -> std::cmp::Ordering {
+    let (a, b) = (&nodes[a as usize], &nodes[b as usize]);
+    b.alloc.cmp(&a.alloc).then(b.size.cmp(&a.size))
+}
+
+/// Sorts every folder's range of `kids`, on a few threads for a big tree:
+/// ranges lie in id order, so a run of ids owns a run of `kids`.
+fn sort_children(nodes: &[Node], start: &[u32], kids: &mut [NodeId]) {
+    let n = nodes.len();
+    let threads = if n < 100_000 { 1 } else { std::thread::available_parallelism().map_or(1, |t| t.get().min(8)) };
+    let sort = |ids: std::ops::Range<usize>, run: &mut [NodeId]| {
+        let base = start[ids.start] as usize;
+        for id in ids {
+            let range = start[id] as usize - base..start[id + 1] as usize - base;
+            if range.len() > 1 {
+                run[range].sort_unstable_by(|&a, &b| biggest_first(nodes, a, b));
+            }
+        }
+    };
+    std::thread::scope(|scope| {
+        let sort = &sort;
+        let (mut from, mut rest) = (0, kids);
+        for t in 1..=threads {
+            // Cut where the children split evenly, not the ids.
+            let to = if t == threads { n } else { start.partition_point(|&s| (s as usize) < start[n] as usize * t / threads).clamp(from, n) };
+            let (run, after) = std::mem::take(&mut rest).split_at_mut((start[to] - start[from]) as usize);
+            rest = after;
+            let ids = from..to;
+            from = to;
+            if t == threads {
+                sort(ids, run);
+            } else if !run.is_empty() {
+                scope.spawn(move || sort(ids, run));
+            }
+        }
+    });
 }
 
 fn truncate(s: &str, max: usize) -> &str {
@@ -397,8 +428,6 @@ mod tests {
         assert_eq!(t.children(0), &[a, b]);
         assert_eq!(t.children(a), &[big, small]);
         assert_eq!(t.path(big), PathBuf::from("/r/a/big.bin"));
-        let exts = t.extensions();
-        assert_eq!(exts[0].ext, "bin");
     }
 
     #[test]
@@ -418,18 +447,89 @@ mod tests {
         assert_eq!(t.node(lost).size, 1);
     }
 
-    #[test]
-    fn extensions_count_only_what_the_root_reaches() {
+    /// A tree big enough for the threads, sizes from a small generator.
+    fn wide(nodes: u32) -> Tree {
         let mut t = Tree::new("/r");
-        t.push(0, "kept.txt", file(5));
-        let a = t.push(NONE, "a", dir());
-        let b = t.push(a, "b", dir());
-        t.set_parent(a, b);
-        t.push(b, "cycle.txt", file(7));
-        t.push(NONE, "lost.txt", file(11));
+        let mut dirs = vec![0];
+        let mut x = 7u64;
+        for i in 0..nodes {
+            x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            let parent = dirs[(x >> 33) as usize % dirs.len()];
+            if i % 9 == 0 {
+                dirs.push(t.push(parent, "d", dir()));
+            } else {
+                t.push(parent, "f", file((x >> 40) % 50_000));
+            }
+        }
         t.finish();
-        let stats = t.extensions();
-        assert_eq!(stats.len(), 1);
-        assert_eq!((stats[0].ext.as_str(), stats[0].files, stats[0].size), ("txt", 1, 5));
+        t
+    }
+
+    /// Every folder sums what it lists, biggest first.
+    fn check(t: &Tree) {
+        let mut stack = vec![t.root()];
+        let mut met = 0;
+        while let Some(id) = stack.pop() {
+            let kids = t.children(id);
+            assert!(kids.is_sorted_by(|&a, &b| biggest_first(&t.nodes, a, b).is_le()), "children of {id} out of order");
+            let (mut size, mut alloc, mut files, mut dirs) = (0, 0, 0, 0);
+            for &k in kids {
+                let n = t.node(k);
+                assert_eq!(n.parent, id);
+                size += n.size;
+                alloc += n.alloc;
+                files += n.files;
+                dirs += n.dirs + u32::from(n.is_dir());
+                if n.is_dir() {
+                    stack.push(k);
+                }
+            }
+            let n = t.node(id);
+            assert_eq!((n.size, n.alloc, n.files, n.dirs), (size, alloc, files, dirs), "sums of {id}");
+            met += kids.len();
+        }
+        assert_eq!(met, (t.node(0).files + t.node(0).dirs) as usize);
+    }
+
+    #[test]
+    fn a_big_tree_sorts_the_same_on_threads() {
+        check(&wide(150_000));
+    }
+
+    #[test]
+    fn a_removed_folder_leaves_the_sums_and_the_order_right() {
+        let mut t = wide(5_000);
+        // The biggest folder, a file deep down, then a small folder.
+        let big = *t.children(0).iter().find(|&&k| t.node(k).is_dir()).unwrap();
+        let file = (0..t.len() as u32).rev().find(|&i| !t.node(i).is_dir() && !t.path(i).starts_with(t.path(big))).unwrap();
+        let before = *t.node(0);
+        let taken = *t.node(big);
+        assert!(t.remove(big));
+        check(&t);
+        assert_eq!(before.files - t.node(0).files, taken.files);
+        assert_eq!(before.dirs - t.node(0).dirs, taken.dirs + 1);
+        assert!(t.remove(file));
+        check(&t);
+        let last = *t.children(0).iter().rfind(|&&k| t.node(k).is_dir()).unwrap();
+        assert!(t.remove(last));
+        check(&t);
+        assert!(!t.remove(last), "removed twice");
+        assert!(!t.remove(0), "the root is not to remove");
+        check(&t);
+    }
+
+    #[test]
+    fn a_folder_made_small_moves_down() {
+        let mut t = Tree::new("/r");
+        let a = t.push(0, "a", dir());
+        let big = t.push(a, "big", file(1 << 20));
+        t.push(a, "small", file(10));
+        let b = t.push(0, "b", dir());
+        t.push(b, "mid", file(1 << 16));
+        t.finish();
+        assert_eq!(t.children(0), &[a, b]);
+        assert!(t.remove(big));
+        assert_eq!(t.children(0), &[b, a]);
+        check(&t);
     }
 }
