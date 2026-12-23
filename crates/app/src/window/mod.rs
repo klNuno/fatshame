@@ -36,6 +36,11 @@ use crate::app::App;
 /// The shortest gap between two frames while something animates.
 const FRAME: Duration = Duration::from_nanos(1_000_000_000 / 60);
 
+/// The longest gap between the clicks of a double click, in seconds: the
+/// default of Windows and macOS. egui's own 0.3 misses slow hands, and quick
+/// ones when a frame is late, since it dates a click by its frame.
+const DOUBLE_CLICK: f64 = 0.5;
+
 enum UserEvent {
     /// From egui's repaint callback, possibly on the scan thread.
     Repaint(Instant),
@@ -72,9 +77,16 @@ pub fn maximize_hover() -> bool {
     false
 }
 
+/// The egui context of the window.
+pub fn context() -> egui::Context {
+    let ctx = egui::Context::default();
+    ctx.options_mut(|o| o.input_options.max_double_click_delay = DOUBLE_CLICK);
+    ctx
+}
+
 pub fn run(viewport: egui::ViewportBuilder, init: Init) -> Result<(), String> {
     let event_loop = EventLoop::<UserEvent>::with_user_event().build().map_err(|e| e.to_string())?;
-    let ctx = egui::Context::default();
+    let ctx = context();
     let proxy: EventLoopProxy<UserEvent> = event_loop.create_proxy();
     ctx.set_request_repaint_callback(move |info| {
         if info.viewport_id == ViewportId::ROOT {

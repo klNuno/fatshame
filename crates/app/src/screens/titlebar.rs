@@ -540,6 +540,35 @@ mod tests {
         (action, texts)
     }
 
+    /// Clicks the empty part of the bar twice; true when it asked to maximize.
+    fn maximizes(gap: f64) -> bool {
+        let ctx = crate::window::context();
+        crate::theme::fonts::install(&ctx);
+        let at = pos2(900.0, 22.0);
+        let press = |pressed| egui::Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+        let mut asked = false;
+        for (time, events) in
+            [(0.0, vec![]), (1.0, vec![egui::Event::PointerMoved(at)]), (2.0, vec![press(true), press(false)]), (2.0 + gap, vec![press(true), press(false)])]
+        {
+            let size = vec2(1280.0, 480.0);
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), time: Some(time), events, ..Default::default() };
+            let bar = Bar { chrome: Chrome::Mac, drives: &[], active: None, busy: false, settings: Settings::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                show(ui, Rect::from_min_size(Pos2::ZERO, vec2(size.x, 44.0)), &bar);
+            });
+            out.textures_delta.clear();
+            asked |= out.viewport_output.values().any(|v| v.commands.contains(&ViewportCommand::Maximized(true)));
+        }
+        asked
+    }
+
+    #[test]
+    fn a_double_click_is_as_slow_as_the_systems() {
+        assert!(maximizes(0.1));
+        assert!(maximizes(0.4));
+        assert!(!maximizes(0.6));
+    }
+
     #[test]
     fn a_tab_opens_its_drive_unless_a_scan_runs() {
         let (_, texts) = click(pos2(700.0, 460.0), Some("C:\\"), false, 1280.0);
