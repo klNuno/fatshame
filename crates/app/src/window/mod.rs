@@ -202,6 +202,14 @@ impl Runner {
         self.last = Some(Instant::now());
 
         egui_winit::update_viewport_info(&mut live.info, &ctx, &live.window, false);
+        // egui-winit asks macOS for this at the start only (its borderless
+        // windows can hang on the question, this one has its frame). A zoom
+        // by the green button or the Window menu would go unseen, and the
+        // next double click on the bar would ask for the state it is in.
+        #[cfg(target_os = "macos")]
+        {
+            live.info.maximized = Some(live.window.is_maximized());
+        }
         let mut raw = live.state.take_egui_input(&live.window);
         raw.viewports.insert(ViewportId::ROOT, live.info.clone());
         live.info.events.clear();
