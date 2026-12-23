@@ -1,0 +1,53 @@
+name: Release
+
+# A tag vX.Y.Z opens a draft release, with the binaries the CI run of that tag
+# built, tested and drove. Publishing it is done by hand.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    name: The tag is the version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "::error::Cargo.toml says $version, the tag $GITHUB_REF_NAME"; exit 1; }
+
+  ci:
+    needs: version
+    uses: ./.github/workflows/ci.yml
+
+  draft:
+    name: Draft the release
+    needs: ci
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: assets
+      - run: |
+          cd assets
+          sha256sum fatshame.exe fatshame-macos.zip fatshame-linux-x86_64.tar.gz | tee SHA256SUMS.txt
+          cat > ../notes.md <<EOF
+          | System | Download |
+          | --- | --- |
+          | Windows 10 and 11, 64-bit | \`fatshame.exe\`, nothing to install |
+          | macOS 11 and later, Apple silicon and Intel | \`fatshame-macos.zip\` |
+          | Linux, x86-64, glibc 2.35 and later | \`fatshame-linux-x86_64.tar.gz\` |
+
+          Nothing is signed with a paid certificate: [how to open it the first time]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/README.md#use).
+          EOF
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "$GITHUB_REF_NAME" --notes-file ../notes.md --generate-notes *

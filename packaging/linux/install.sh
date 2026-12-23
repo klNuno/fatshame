@@ -5,10 +5,17 @@
 #   ./install.sh [path/to/fatshame]
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
-bin=${1:-$here/../../target/release/fatshame}
+# Beside this script in a release archive, else in the repository.
+if [ -f "$here/fatshame.png" ]; then
+    bin=${1:-$here/fatshame}
+    icon=$here/fatshame.png
+else
+    bin=${1:-$here/../../target/release/fatshame}
+    icon=$here/../../crates/app/assets/icon-256.png
+fi
 prefix=${PREFIX:-$HOME/.local}
 install -Dm755 "$bin" "$prefix/bin/fatshame"
 install -Dm644 "$here/fatshame.desktop" "$prefix/share/applications/fatshame.desktop"
-install -Dm644 "$here/../../crates/app/assets/icon-256.png" "$prefix/share/icons/hicolor/256x256/apps/fatshame.png"
+install -Dm644 "$icon" "$prefix/share/icons/hicolor/256x256/apps/fatshame.png"
 command -v update-desktop-database >/dev/null && update-desktop-database "$prefix/share/applications" || true
 echo "installed in $prefix"
