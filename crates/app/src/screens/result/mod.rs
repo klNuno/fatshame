@@ -1,102 +1,159 @@
-//! Result: where you are and what it weighs on top, the bubbles of the
-//! focus folder with the explorer beside them, the file types along the bottom.
+//! Result: where you are and what it weighs on top, the map of the folder in
+//! view with the list beside it, the file types along the bottom.
 
-mod bubbles;
-mod extensions;
+mod bin;
 mod explorer;
+mod list;
+mod map;
+mod strip;
 
-use std::sync::{Arc, mpsc};
+use std::path::Path;
+use std::sync::Arc;
 
-use egui::{Align2, CornerRadius, Rect, Sense, Ui, UiBuilder, pos2, vec2};
-use fatshame_scan::{Engine, NONE, NodeId};
+use egui::{Align2, CursorIcon, FontId, Id, Popup, Rect, Sense, Ui, UiBuilder, pos2, vec2};
+use fatshame_scan::{Engine, NONE, NodeId, Tree, flags};
 
 use crate::app::Action;
-use crate::category::{self, Category};
-use crate::gloss;
-use crate::i18n::t;
+use crate::category::{self, Category, Totals, Weight};
+use crate::find::Worker;
+use crate::i18n::{counted, files, folders, t};
 use crate::job::Loaded;
-use crate::theme::{CATEGORY, PALETTE as P, icons, motion, text};
-use crate::widgets::{self, ButtonKind, font, semi};
-use crate::{Args, fmt, shell};
+use crate::theme::{icons, pal, text};
+use crate::widgets::{self, Ruler, font, hint, semi};
+use crate::{Args, fmt, shell, skin};
 
-use bubbles::{MapEvent, MapView, crumb};
-use explorer::Explorer;
+use bin::Bin;
+use list::{List, Tab};
+use map::{MapView, View, below};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Tab {
-    Bubbles,
-    Types,
+/// What the map or the list asks for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Event {
+    Select(NodeId),
+    Zoom(NodeId),
+    Reveal(NodeId),
+    Copy(NodeId),
+    Trash(NodeId),
+    /// Keeps one type, or lets all of them back.
+    Type(Option<u8>),
 }
 
 pub struct ResultView {
     loaded: Arc<Loaded>,
-    ext_cats: Vec<u8>,
     map: MapView,
-    explorer: Explorer,
-    selected: Option<NodeId>,
+    list: List,
+    bin: Bin,
     focus: NodeId,
-    tab: Tab,
-    born: f64,
-    /// The row the explorer's pointer was on last frame: its bubble gets a ring.
-    list_hot: Option<NodeId>,
-    /// The category the legend's pointer is on: only its bubbles stay lit.
-    dim: Option<u8>,
-    legend: Option<(NodeId, [u64; Category::COUNT])>,
-    /// Sums the legend of big folders off the frame.
-    legends: Option<Legends>,
+    selected: Option<NodeId>,
+    /// The type picked in the strip, and the one its pointer is on.
+    cat: Option<u8>,
+    hot_cat: Option<u8>,
+    /// The row the list's pointer was on last frame: its tile gets a ring.
+    hot: Option<NodeId>,
+    /// Counts the changes made to the tree.
+    version: u32,
+    totals: Option<(NodeId, Totals)>,
+    /// Sums the types of big folders off the frame.
+    sums: Option<Worker<NodeId, Totals>>,
 }
 
-const LIST_W: f32 = 330.0;
+/// Folders up to this many nodes get their types summed within the frame.
+const SUM_NOW: u32 = 50_000;
 
-/// Folders up to this many nodes get their legend within the frame.
-const LEGEND_SYNC: u32 = 50_000;
+pub const MARGIN: f32 = 8.0;
+const PATH_H: f32 = 40.0;
+const STRIP_H: f32 = 38.0;
 
 impl ResultView {
-    pub fn new(loaded: Box<Loaded>, now: f64) -> ResultView {
-        let tree = &loaded.scan.tree;
-        let ext_cats = extensions::categories(&loaded.exts);
+    pub fn new(loaded: Box<Loaded>) -> ResultView {
         ResultView {
-            ext_cats,
-            map: MapView::default(),
-            explorer: Explorer::default(),
-            selected: None,
-            focus: tree.root(),
-            tab: Tab::Bubbles,
-            born: now,
-            list_hot: None,
-            dim: None,
-            legend: None,
-            legends: None,
+            focus: loaded.scan.tree.root(),
             loaded: Arc::from(loaded),
+            map: MapView::default(),
+            list: List::default(),
+            bin: Bin::Shut,
+            selected: None,
+            cat: None,
+            hot_cat: None,
+            hot: None,
+            version: 0,
+            totals: None,
+            sums: None,
         }
+    }
+
+    fn tree(&self) -> &Tree {
+        &self.loaded.scan.tree
     }
 
     /// The folder in view, for the capture harness.
     #[cfg_attr(not(feature = "shot"), allow(dead_code))]
     pub fn focus_path(&self) -> std::path::PathBuf {
-        self.loaded.scan.tree.path(self.focus)
+        self.tree().path(self.focus)
     }
 
-    pub fn root(&self) -> &std::path::Path {
-        self.loaded.scan.tree.root_path()
+    pub fn root(&self) -> &Path {
+        self.tree().root_path()
     }
 
-    /// The hidden capture flags: `--zoom`, `--select` (paths below the
-    /// scanned root) and `--tab types`.
+    /// The names from the scanned folder down to the one in view.
+    pub fn trail(&self) -> Vec<String> {
+        let tree = self.tree();
+        let mut names = Vec::new();
+        let mut at = self.focus;
+        while at != tree.root() {
+            names.push(tree.name(at).to_owned());
+            at = tree.node(at).parent;
+        }
+        names.reverse();
+        names
+    }
+
+    /// Goes down `trail` as far as its folders are there.
+    pub fn follow(&mut self, trail: &[String]) {
+        let tree = self.tree();
+        let mut at = tree.root();
+        for name in trail {
+            match tree.children(at).iter().find(|&&k| tree.node(k).is_dir() && tree.name(k) == name) {
+                Some(&k) => at = k,
+                None => break,
+            }
+        }
+        self.go(at);
+    }
+
+    /// Back to the scanned folder itself.
+    pub fn home(&mut self) {
+        self.go(self.tree().root());
+    }
+
+    fn go(&mut self, id: NodeId) {
+        // What was selected stays so where it still shows.
+        if self.selected.is_some_and(|s| !below(self.tree(), s, id)) {
+            self.selected = None;
+        }
+        self.focus = id;
+    }
+
+    /// The hidden capture flags: `--zoom` and `--select` (paths below the
+    /// scanned root), `--tab biggest`, `--type`, `--find` and `--trash`.
     pub fn apply_args(&mut self, args: &Args) {
-        if let Some(id) = args.zoom.as_deref().and_then(|p| self.find(p)) {
+        if let Some(id) = args.zoom.as_deref().and_then(|p| self.at(p)) {
             self.focus = id;
         }
-        if let Some(id) = args.select.as_deref().and_then(|p| self.find(p)) {
-            self.selected = Some(id);
+        self.selected = args.select.as_deref().and_then(|p| self.at(p));
+        if args.tab.as_deref() == Some("biggest") {
+            self.list.tab = Tab::Biggest;
         }
-        if args.tab.as_deref() == Some("types") {
-            self.tab = Tab::Types;
+        self.cat = args.kind.filter(|&k| (k as usize) < Category::COUNT);
+        self.list.text = args.find.clone().unwrap_or_default();
+        if let Some(id) = self.selected.filter(|_| args.trash) {
+            self.bin.ask(&self.loaded.scan.tree, id);
         }
     }
 
-    fn find(&self, rel: &str) -> Option<NodeId> {
-        let tree = &self.loaded.scan.tree;
+    fn at(&self, rel: &str) -> Option<NodeId> {
+        let tree = self.tree();
         let mut at = tree.root();
         for part in rel.split(['/', '\\']).filter(|s| !s.is_empty()) {
             at = *tree.children(at).iter().find(|&&k| tree.name(k) == part)?;
@@ -104,348 +161,407 @@ impl ResultView {
         Some(at)
     }
 
-    pub fn show(&mut self, ui: &mut Ui) -> Option<Action> {
-        let full = ui.max_rect().shrink2(vec2(10.0, 0.0));
-        let full = Rect::from_min_max(pos2(full.min.x, full.min.y + 10.0), pos2(full.max.x - 4.0, full.max.y - 10.0));
-        let bar = Rect::from_min_size(full.min, vec2(full.width(), 40.0));
-        let mut action = self.top_bar(ui, bar);
+    pub fn show(&mut self, ui: &mut Ui, admin: bool, offer_elevate: bool) -> Option<Action> {
+        // A key that shuts a menu does nothing else.
+        let menu = Popup::is_any_open(ui.ctx());
+        let full = ui.max_rect();
+        let full = Rect::from_min_max(full.min + vec2(MARGIN, 0.0), full.max - vec2(MARGIN, MARGIN));
+        let row = Rect::from_min_size(full.min, vec2(full.width(), PATH_H));
+        let mut action = self.path_row(ui, row, admin, offer_elevate);
 
-        let enter = widgets::entrance(ui, self.born, 0.0);
-        let summary = Rect::from_min_size(pos2(full.min.x, bar.max.y + 14.0), vec2(full.width(), 52.0));
-        self.summary(ui, summary, enter);
+        let strip = Rect::from_min_max(pos2(full.min.x, full.max.y - STRIP_H), full.max);
+        self.types(ui, strip);
 
-        let body = Rect::from_min_max(pos2(full.min.x, summary.max.y + 10.0), full.max);
-        let body = body.translate(vec2(0.0, (1.0 - enter) * 10.0));
-        let mut bui = ui.new_child(UiBuilder::new().max_rect(body));
-        bui.set_opacity(enter);
-        let event = match self.tab {
-            Tab::Bubbles => self.bubbles_tab(&mut bui, body),
-            Tab::Types => {
-                let tree = &self.loaded.scan.tree;
-                extensions::show(&mut bui, body, &self.loaded.exts, &self.ext_cats, tree.node(tree.root()).alloc);
-                None
-            }
+        let body = Rect::from_min_max(pos2(full.min.x, row.max.y), pos2(full.max.x, strip.min.y - MARGIN));
+        let list_w = (body.width() * 0.28).clamp(240.0, 336.0).round();
+        let list = Rect::from_min_max(pos2(body.max.x - list_w, body.min.y), body.max);
+        let map = Rect::from_min_max(body.min, pos2(list.min.x - MARGIN, body.max.y));
+        let mut view = View {
+            focus: self.focus,
+            version: self.version,
+            selected: self.selected,
+            hot: self.hot,
+            only: self.hot_cat.or(self.cat),
         };
+        let (map_event, map_hot) = self.map.show(ui, map, &self.loaded.scan.tree, &self.loaded.cats, view);
+        view.hot = map_hot;
+        let (list_event, list_hot) = self.list.show(ui, list, &self.loaded, view, self.cat);
+        // The map drew before the list: one more frame lights the tile of a
+        // row newly under the pointer, or puts out the last.
+        if list_hot != self.hot {
+            ui.ctx().request_repaint();
+        }
+        self.hot = list_hot;
 
-        let tree = &self.loaded.scan.tree;
-        match event {
-            Some(MapEvent::Select(id)) => self.selected = Some(id),
-            Some(MapEvent::Zoom(id)) => {
-                self.focus = id;
-                self.selected = None;
+        let mut event = map_event.or(list_event);
+        if self.bin.shut() && !menu && !ui.ctx().egui_wants_keyboard_input() {
+            let key = |k| ui.input(|i| i.key_pressed(k));
+            // Backspace or the back mouse button: up one level.
+            if key(egui::Key::Backspace) || ui.input(|i| i.pointer.button_clicked(egui::PointerButton::Extra1)) {
+                self.go_up();
             }
-            Some(MapEvent::Reveal(id)) => shell::reveal(&tree.path(id), tree.node(id).is_dir()),
-            Some(MapEvent::Copy(id)) => shell::copy_path(ui.ctx(), &tree.path(id)),
-            None => {}
+            if key(egui::Key::Escape) && self.cat.is_some() {
+                event = Some(Event::Type(None));
+            }
+            if key(egui::Key::Delete) {
+                event = event.or(self.selected.map(Event::Trash));
+            }
+            if key(egui::Key::F5) {
+                action = action.or(Some(Action::Rescan));
+            }
         }
-        // Backspace or the back mouse button: up one level.
-        let up = ui.input(|i| i.key_pressed(egui::Key::Backspace) || i.pointer.button_clicked(egui::PointerButton::Extra1));
-        if up && !ui.ctx().egui_wants_keyboard_input() {
-            self.go_up();
+        if let Some(event) = event {
+            self.act(ui, event);
         }
-        if action.is_none() && ui.input(|i| i.key_pressed(egui::Key::F5)) {
-            action = Some(Action::Scan(self.root().to_path_buf()));
+        if let Some(id) = self.bin.show(ui, &self.loaded.scan.tree) {
+            self.removed(id);
         }
         action
     }
 
+    fn act(&mut self, ui: &Ui, event: Event) {
+        let tree = &self.loaded.scan.tree;
+        match event {
+            Event::Select(id) => self.selected = Some(id),
+            Event::Zoom(id) => self.go(id),
+            Event::Reveal(id) => shell::reveal(&tree.path(id), tree.node(id).is_dir()),
+            Event::Copy(id) => shell::copy_path(ui.ctx(), &tree.path(id)),
+            Event::Trash(id) => self.bin.ask(tree, id),
+            Event::Type(cat) => self.cat = cat,
+        }
+        ui.ctx().request_repaint();
+    }
+
     fn go_up(&mut self) {
-        let parent = self.loaded.scan.tree.node(self.focus).parent;
+        let parent = self.tree().node(self.focus).parent;
         if parent != NONE {
             self.selected = Some(self.focus);
             self.focus = parent;
         }
     }
 
-    fn bubbles_tab(&mut self, ui: &mut Ui, body: Rect) -> Option<MapEvent> {
-        let legend_h = 44.0;
-        let main = Rect::from_min_max(body.min, pos2(body.max.x, body.max.y - legend_h - 10.0));
-        let legend = Rect::from_min_max(pos2(body.min.x, main.max.y + 10.0), body.max);
-        self.dim = self.legend(ui, legend);
-        // The explorer sits beside the map, or under it in a narrow window.
-        let (map_rect, list_rect) = if main.width() >= 620.0 {
-            let w = (main.width() * 0.36).clamp(240.0, LIST_W);
-            (Rect::from_min_max(main.min, pos2(main.max.x - w - 12.0, main.max.y)), Rect::from_min_max(pos2(main.max.x - w, main.min.y), main.max))
-        } else {
-            let h = (main.height() * 0.42).max(150.0);
-            (Rect::from_min_max(main.min, pos2(main.max.x, main.max.y - h - 10.0)), Rect::from_min_max(pos2(main.min.x, main.max.y - h), main.max))
-        };
-        let tree = &self.loaded.scan.tree;
-        let cats = &self.loaded.cats;
-        let (map_event, map_hot) = self.map.show(ui, map_rect, tree, cats, self.focus, self.selected, self.list_hot, self.dim);
-        let (list_event, list_hot) = self.explorer.show(ui, list_rect, tree, cats, self.focus, self.selected, map_hot);
-        // The map drew before the explorer: one more frame lights the
-        // bubble of a row newly under the pointer, or puts out the last.
-        if list_hot != self.list_hot {
-            ui.ctx().request_repaint();
+    /// `id` left the disk: the tree, the sizes and the map without it.
+    fn removed(&mut self, id: NodeId) {
+        // The threads share the tree; they end before it changes.
+        self.sums = None;
+        self.list.quit();
+        let parent = self.tree().node(id).parent;
+        if self.focus == id || below(self.tree(), self.focus, id) {
+            self.focus = parent;
         }
-        self.list_hot = list_hot;
-        map_event.or(list_event)
+        let Some(loaded) = Arc::get_mut(&mut self.loaded) else { return };
+        if loaded.scan.tree.remove(id) {
+            category::refresh(&loaded.scan.tree, &mut loaded.cats, parent);
+        }
+        self.selected = None;
+        self.hot = None;
+        self.totals = None;
+        self.version += 1;
+        self.list.refresh();
     }
 
-    /// The category legend for the focus; returns the category hovered.
-    fn legend(&mut self, ui: &mut Ui, rect: Rect) -> Option<u8> {
+    /// The types of the folder in view.
+    fn types(&mut self, ui: &mut Ui, rect: Rect) {
         let tree = &self.loaded.scan.tree;
-        if self.legend.map(|(f, _)| f) != Some(self.focus) {
+        if self.totals.map(|(f, _)| f) != Some(self.focus) {
             let node = tree.node(self.focus);
-            if node.files + node.dirs < LEGEND_SYNC {
-                self.legend = Some((self.focus, category::totals(tree, &self.loaded.cats, self.focus)));
+            let now = if node.files.saturating_add(node.dirs) < SUM_NOW {
+                category::totals(tree, &self.loaded.cats, self.focus, &|| false)
             } else {
                 // A million nodes take milliseconds to sum: off the frame, so
-                // the zoom stays smooth; the last legend shows meanwhile.
-                let (loaded, ctx) = (&self.loaded, ui.ctx());
-                let legends = self.legends.get_or_insert_with(|| Legends::new(loaded.clone(), ctx.clone()));
-                if let Some(totals) = legends.get(self.focus) {
-                    self.legend = Some((self.focus, totals));
-                }
-            }
+                // the zoom stays smooth; the last totals show meanwhile.
+                let sums = self.sums.get_or_insert_with(|| {
+                    let loaded = self.loaded.clone();
+                    Worker::new(ui.ctx().clone(), move |&id, stop| category::totals(&loaded.scan.tree, &loaded.cats, id, stop))
+                });
+                sums.get(&self.focus).copied()
+            };
+            self.totals = now.map(|t| (self.focus, t)).or(self.totals);
         }
-        // Another folder's legend, until this one's is summed: shown faded,
-        // and not to pick from, as it would light the wrong bubbles.
-        let stale = self.legend.is_some_and(|(f, _)| f != self.focus);
-        let totals = self.legend.map(|(_, t)| t).unwrap_or_default();
-        let sum: u64 = totals.iter().sum::<u64>().max(1);
-        let mut order: Vec<usize> = (0..Category::COUNT).filter(|&i| totals[i] > 0).collect();
-        order.sort_by(|&a, &b| totals[b].cmp(&totals[a]));
-        let mut p = ui.painter().clone();
-        if stale {
-            p.multiply_opacity(0.45);
+        let stale = self.totals.is_some_and(|(f, _)| f != self.focus);
+        let totals = self.totals.map(|(_, t)| t).unwrap_or_default();
+        let (clicked, hot) = strip::show(ui, rect, &totals, self.cat, stale);
+        if hot != self.hot_cat {
+            ui.ctx().request_repaint();
         }
-        let mut x = rect.min.x;
-        let mut hovered = None;
-        for i in order {
-            let name = t().categories[i];
-            let size = fmt::bytes(totals[i]);
-            let w1 = widgets::text_width(ui, name, semi(text::SMALL + 0.5));
-            let w2 = widgets::text_width(ui, &size, font(text::SMALL + 0.5));
-            let w = 38.0 + w1 + 8.0 + w2 + 16.0;
-            if x + w > rect.max.x {
-                break;
-            }
-            let item = Rect::from_min_size(pos2(x, rect.min.y), vec2(w, rect.height()));
-            let r = ui.interact(item, ui.scope_id().with(("legend", i)), Sense::hover());
-            // egui tracks hover under any sense: a stale legend must not light up.
-            let hot = !stale && r.hovered();
-            let hover = ui.ctx().animate_bool_with_time(r.id, hot, motion::HOVER);
-            gloss::glass(
-                &p,
-                item,
-                rect.height() * 0.5,
-                widgets::gloss_mix(P.glass, P.glass_lit, hover),
-                widgets::gloss_mix(P.glass_edge, P.glass_edge_hover, hover),
-            );
-            let cy = item.center().y;
-            gloss::dot(&p, pos2(item.min.x + 22.0, cy), 9.0, CATEGORY[i]);
-            p.text(pos2(item.min.x + 38.0, cy), Align2::LEFT_CENTER, name, semi(text::SMALL + 0.5), P.fg);
-            p.text(pos2(item.min.x + 38.0 + w1 + 8.0, cy), Align2::LEFT_CENTER, size, font(text::SMALL + 0.5), P.fg_muted);
-            if hot {
-                hovered = Some(i as u8);
-            }
-            if !stale {
-                let _ = r.on_hover_text(fmt::percent(totals[i], sum));
-            }
-            x += w + 8.0;
+        self.hot_cat = hot;
+        if clicked.is_some() {
+            self.cat = clicked.filter(|_| clicked != self.cat);
         }
-        hovered
     }
 
-    fn top_bar(&mut self, ui: &mut Ui, bar: Rect) -> Option<Action> {
+    /// Up, where you are, then what it weighs, what was locked and what to
+    /// do about it, and scan again.
+    fn path_row(&mut self, ui: &mut Ui, row: Rect, admin: bool, offer_elevate: bool) -> Option<Action> {
         let mut action = None;
-        let at_root = self.focus == self.loaded.scan.tree.root();
-
-        let up_rect = Rect::from_min_size(bar.min + vec2(0.0, 2.0), vec2(36.0, 36.0));
-        let mut up = ui.new_child(UiBuilder::new().max_rect(up_rect));
-        if at_root {
+        let p = pal();
+        let cy = row.center().y;
+        let icon = |x: f32| Rect::from_min_size(pos2(x, cy - 16.0), vec2(32.0, 32.0));
+        let mut up = ui.new_child(UiBuilder::new().max_rect(row).id_salt("up"));
+        if self.focus == self.tree().root() {
             up.disable();
         }
-        if widgets::round_button(&mut up, icons::back, t().up).clicked() {
+        if widgets::icon_button(&mut up, icon(row.min.x), "up", icons::up, t().up, false).clicked() {
             self.go_up();
         }
-
-        // Right side, right to left: rescan, then the bubbles or types switch.
-        let right_rect = Rect::from_min_max(pos2(bar.max.x - 420.0, bar.min.y), bar.max);
-        let mut right = ui.new_child(UiBuilder::new().max_rect(right_rect).layout(egui::Layout::right_to_left(egui::Align::Center)));
-        if widgets::button(&mut right, ButtonKind::Primary, t().rescan, Some(icons::refresh)).clicked() {
-            action = Some(Action::Scan(self.root().to_path_buf()));
+        if widgets::icon_button(ui, icon(row.max.x - 32.0), "rescan", icons::refresh, t().rescan, false).clicked() {
+            action = Some(Action::Rescan);
         }
-        right.add_space(10.0);
-        let (seg, _) = right.allocate_exact_size(vec2(196.0, 36.0), Sense::hover());
-        self.tabs(ui, seg);
 
-        let crumbs = Rect::from_min_max(pos2(up_rect.max.x + 10.0, bar.min.y + 2.0), pos2(seg.min.x - 12.0, bar.max.y - 2.0));
+        let scan = &self.loaded.scan;
+        let node = scan.tree.node(self.focus);
+        let size = fmt::bytes(Weight::of(&scan.tree).get(&scan.tree, self.focus));
+        let count = t().total_in.replace("{files}", &files(u64::from(node.files)));
+        let time = t().scanned.replace("{time}", &fmt::duration(scan.elapsed.max(std::time::Duration::from_millis(10))));
+        let (strong, quiet) = (semi(text::BODY), font(text::BODY));
+        let ctx = ui.ctx().clone();
+        let width = |s: &str, f: &FontId| widgets::text_width(&ctx, s, f.clone());
+        let denied = (scan.denied > 0).then(|| counted(t().denied, scan.denied));
+
+        // The most that fits beside a readable path, shorter and shorter.
+        let room = row.width() - 64.0 - 170.0;
+        let tails = [format!(" {count}, {time}"), format!(" {count}"), String::new()];
+        let lock_w = |whole: bool| denied.as_ref().map_or(0.0, |s| 40.0 + if whole { width(s, &font(text::LIST)) } else { width(&fmt::count(scan.denied), &font(text::LIST)) });
+        let elevate_w = |whole: bool| match offer_elevate {
+            true if whole => widgets::button_width(&ctx, t().restart_admin, true) + 10.0,
+            true => 42.0,
+            false => 0.0,
+        };
+        let size_w = width(&size, &strong);
+        let total = |(lock, elevate, tail): (bool, bool, usize)| lock_w(lock) + elevate_w(elevate) + size_w + width(&tails[tail], &quiet) + 12.0;
+        let steps = [(true, true, 0), (true, false, 0), (false, false, 0), (false, false, 1), (false, false, 2)];
+        let fit = steps.into_iter().find(|&s| total(s) <= room).unwrap_or((false, false, 2));
+
+        let mut x = row.max.x - 32.0 - 6.0;
+        let tail = &tails[fit.2];
+        x -= width(tail, &quiet);
+        ui.painter().text(pos2(x, cy), Align2::LEFT_CENTER, tail, quiet, p.muted);
+        x -= size_w;
+        ui.painter().text(pos2(x, cy), Align2::LEFT_CENTER, &size, strong, p.fg);
+        let told = Rect::from_min_max(pos2(x, cy - 12.0), pos2(row.max.x - 38.0, cy + 12.0));
+        ui.interact(told, Id::unique("total"), Sense::hover()).on_hover_ui(|ui| {
+            let title = format!("{size}, {}, {}", files(u64::from(node.files)), folders(u64::from(node.dirs)));
+            let why = match scan.engine {
+                Engine::Ntfs | Engine::Mft => t().why_fast,
+                _ if !cfg!(windows) => t().why_walk_os,
+                _ if admin => t().why_walk_fs,
+                _ => t().why_walk_admin,
+            };
+            hint(ui, &title, &format!("{time}. {why}"));
+        });
+        x -= 8.0;
+        if offer_elevate {
+            let w = elevate_w(fit.1) - 8.0;
+            x -= w;
+            let r = Rect::from_min_size(pos2(x, cy - 16.0), vec2(w, 32.0));
+            let clicked = if fit.1 {
+                let mut child = ui.new_child(UiBuilder::new().max_rect(r).id_salt("elevate"));
+                widgets::button(&mut child, t().restart_admin, Some(icons::shield), None).on_hover_ui(|ui| hint(ui, "", t().admin_hint)).clicked()
+            } else {
+                widgets::icon_button(ui, r, "elevate", icons::shield, t().restart_admin, true).clicked()
+            };
+            if clicked {
+                action = Some(Action::Elevate);
+            }
+            x -= 8.0;
+        }
+        if let Some(denied) = &denied {
+            let say = if fit.0 { denied.clone() } else { fmt::count(scan.denied) };
+            let w = lock_w(fit.0) - 8.0;
+            x -= w;
+            let r = Rect::from_min_size(pos2(x, cy - 12.0), vec2(w, 24.0));
+            icons::lock(ui.painter(), Rect::from_center_size(pos2(r.min.x + 10.0, cy), vec2(12.0, 12.0)), p.warning);
+            ui.painter().text(pos2(r.min.x + 21.0, cy), Align2::LEFT_CENTER, say, font(text::LIST), p.warning);
+            ui.interact(r, Id::unique("denied"), Sense::hover()).on_hover_ui(|ui| hint(ui, denied, t().denied_hint));
+            x -= 8.0;
+        }
+        let crumbs = Rect::from_min_max(pos2(row.min.x + 36.0, row.min.y), pos2(x - 8.0, row.max.y));
         if let Some(id) = self.breadcrumb(ui, crumbs) {
-            self.selected = None;
-            self.focus = id;
-            self.tab = Tab::Bubbles;
+            self.go(id);
         }
         action
     }
 
-    fn summary(&self, ui: &mut Ui, rect: Rect, enter: f32) {
-        let scan = &self.loaded.scan;
-        let tree = &scan.tree;
-        let node = tree.node(self.focus);
-        let weight = category::Weight::of(tree).get(tree, self.focus);
-        let mut p = ui.painter().clone();
-        p.set_opacity(enter);
-        let cy = rect.center().y;
-        let name = crumb(tree, self.focus);
-        let name = widgets::fit(ui, &name, &semi(text::HERO), rect.width() * 0.4);
-        let nr = widgets::heavy(&p, pos2(rect.min.x + 4.0, cy), Align2::LEFT_CENTER, &name, text::HERO, P.fg);
-        let sr = widgets::heavy(&p, pos2(nr.max.x + 16.0, cy), Align2::LEFT_CENTER, &fmt::bytes(weight), text::HERO, P.accent_light);
-
-        let chips = Rect::from_min_max(pos2(sr.max.x + 20.0, cy - 14.0), pos2(rect.max.x, cy + 14.0));
-        let mut row = ui.new_child(UiBuilder::new().max_rect(chips).layout(egui::Layout::left_to_right(egui::Align::Center)));
-        row.set_opacity(enter);
-        row.spacing_mut().item_spacing.x = 8.0;
-        // Most telling first; a chip that does not fit is left out whole,
-        // except the locked folders warning, which shrinks to its count.
-        let fits = |row: &Ui, s: &str, icon: bool| widgets::chip_width(row, s, icon) + 8.0 <= row.available_width();
-        let denied = (scan.denied > 0).then(|| t().denied.replace("{n}", &fmt::count(scan.denied)));
-        let short = fmt::count(scan.denied);
-        let reserve = if denied.is_some() { widgets::chip_width(&row, &short, true) + 8.0 } else { 0.0 };
-        let counts = format!("{}, {}", crate::i18n::files(node.files as u64), crate::i18n::folders(node.dirs as u64));
-        if widgets::chip_width(&row, &counts, false) + 8.0 + reserve <= row.available_width() {
-            widgets::chip(&mut row, &counts, P.fg_muted, None);
-        }
-        if let Some(denied) = &denied {
-            if widgets::chip_width(&row, denied, true) + 38.0 <= row.available_width() {
-                widgets::chip(&mut row, denied, P.warning, Some(icons::lock));
-                widgets::info_dot(&mut row, t().denied_hint);
-            } else {
-                widgets::chip(&mut row, &short, P.warning, Some(icons::lock)).on_hover_text(format!("{denied}\n{}", t().denied_hint));
-            }
-        }
-        let (engine, icon): (&str, Option<widgets::Icon>) = match scan.engine {
-            Engine::Ntfs | Engine::Mft => (t().engine_fast, Some(icons::bolt)),
-            _ => (t().engine_walk, None),
-        };
-        if fits(&row, engine, icon.is_some()) {
-            widgets::chip(&mut row, engine, if icon.is_some() { P.accent_light } else { P.fg_muted }, icon);
-        }
-        let time = t().scanned_in.replace("{time}", &fmt::duration(scan.elapsed));
-        if fits(&row, &time, false) {
-            widgets::chip(&mut row, &time, P.fg_muted, None);
-        }
-    }
-
+    /// The folders down to the one in view; the first ones give way when
+    /// there is no room.
     fn breadcrumb(&self, ui: &mut Ui, rect: Rect) -> Option<NodeId> {
-        if rect.width() < 80.0 {
-            return None;
-        }
-        let tree = &self.loaded.scan.tree;
+        const PAD: f32 = 7.0;
+        const ARROW: f32 = 12.0;
+        let tree = self.tree();
         let mut chain = vec![self.focus];
-        let mut at = self.focus;
-        while tree.node(at).parent != NONE {
-            at = tree.node(at).parent;
-            chain.push(at);
+        while let Some(parent) = chain.last().map(|&at| tree.node(at).parent).filter(|&at| at != NONE) {
+            chain.push(parent);
         }
-        chain.reverse();
-        let p = ui.painter().with_clip_rect(rect);
-        gloss::glass(&p, rect, rect.height() * 0.5, P.glass, P.glass_edge);
-        // Fit from the end: the deepest crumbs matter most.
-        let f = font(text::BODY);
-        let widths: Vec<f32> = chain.iter().map(|&id| widgets::text_width(ui, &crumb(tree, id), f.clone()) + 16.0 + 18.0).collect();
-        let mut start = chain.len();
-        let mut used = 28.0;
-        while start > 0 && used + widths[start - 1] < rect.width() {
-            used += widths[start - 1];
-            start -= 1;
-        }
-        let mut x = rect.min.x + 12.0;
-        icons::drive(&p, Rect::from_center_size(pos2(x + 8.0, rect.center().y), vec2(16.0, 16.0)), P.fg_muted, P.accent_light);
-        x += 22.0;
-        let mut clicked = None;
-        for (k, &id) in chain.iter().enumerate().skip(start.min(chain.len() - 1)) {
-            let last = k + 1 == chain.len();
-            // Every crumb stays inside the bar: one too long is cut, so it
-            // never covers the switch beside it. The last one is where we are.
-            let room = rect.max.x - 10.0 - x;
-            let cf = if last { semi(text::BODY) } else { f.clone() };
-            let name = widgets::fit(ui, &crumb(tree, id), &cf, room - 16.0);
-            let w = (widths[k] - 18.0).min(room);
-            if w < 24.0 {
+        let (plain, bold) = (font(text::BODY), semi(text::BODY));
+        let (mut r_plain, mut r_bold) = (Ruler::new(ui.ctx(), plain.clone()), Ruler::new(ui.ctx(), bold.clone()));
+        // From the folder in view up: how many show.
+        let (mut shown, mut used) = (0, 0.0);
+        for (k, &id) in chain.iter().enumerate() {
+            let name = name_of(tree, id);
+            let w = if k == 0 { r_bold.width(&name) } else { r_plain.width(&name) + ARROW } + 2.0 * PAD;
+            if k > 0 && used + w > rect.width() {
                 break;
             }
-            let cr = Rect::from_min_size(pos2(x, rect.min.y + 5.0), vec2(w, rect.height() - 10.0));
-            let resp = ui.interact(cr, ui.scope_id().with(("crumb", k)), if last { Sense::hover() } else { Sense::click() });
-            let hover = ui.ctx().animate_bool_with_time(resp.id, resp.hovered() && !last, motion::HOVER);
-            if hover > 0.0 {
-                p.rect_filled(cr, CornerRadius::same(255), widgets::with_alpha(P.glass_lit, hover));
-            }
-            let color = if last { P.fg } else { P.fg_muted };
-            p.text(pos2(cr.min.x + 8.0, cr.center().y), Align2::LEFT_CENTER, name, cf, color);
+            used += w;
+            shown += 1;
+        }
+        let p = ui.painter().with_clip_rect(rect);
+        let colors = pal();
+        let mut x = rect.min.x;
+        let mut clicked = None;
+        for k in (0..shown).rev() {
+            let (id, last) = (chain[k], k == 0);
+            let ruler = if last { &mut r_bold } else { &mut r_plain };
+            let name = ruler.fit(&name_of(tree, id), rect.max.x - x - 2.0 * PAD);
+            let r = Rect::from_min_size(pos2(x, rect.center().y - 13.0), vec2(ruler.width(&name) + 2.0 * PAD, 26.0));
+            let resp = ui.interact(r, ui.scope_id().with(("crumb", k)), if last { Sense::hover() } else { Sense::click() });
+            let hover = widgets::hover(ui, &resp, resp.hovered() && !last);
+            skin::lit(&p, r, 5.0, hover);
+            let color = if last || resp.hovered() { colors.fg } else { colors.muted };
+            p.text(pos2(r.min.x + PAD, r.center().y), Align2::LEFT_CENTER, name, if last { bold.clone() } else { plain.clone() }, color);
+            x = r.max.x;
             if !last {
-                icons::chevron(&p, pos2(cr.max.x + 9.0, cr.center().y), 8.0, 0.0, P.fg_subtle);
-                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                icons::chevron(&p, pos2(x + ARROW * 0.5, r.center().y), 8.0, 0.0, colors.subtle);
+                x += ARROW;
+                if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                     clicked = Some(id);
                 }
             }
-            x += widths[k];
         }
         clicked
     }
-
-    fn tabs(&mut self, ui: &mut Ui, seg: Rect) {
-        let p = ui.painter().clone();
-        gloss::glass(&p, seg, seg.height() * 0.5, P.glass, P.glass_edge);
-        let half = seg.width() / 2.0;
-        let target = if self.tab == Tab::Bubbles { 0.0 } else { 1.0 };
-        let k = ui.ctx().animate_value_with_time(ui.scope_id().with("tab-pill"), target, motion::HOVER * 1.5);
-        let pill = Rect::from_min_size(pos2(seg.min.x + 3.0 + k * half, seg.min.y + 3.0), vec2(half - 6.0, seg.height() - 6.0));
-        widgets::glossy_pill(&p, pill, P.accent_deep, 0.0);
-        for (i, (tab, label)) in [(Tab::Bubbles, t().tab_map), (Tab::Types, t().tab_ext)].into_iter().enumerate() {
-            let r = Rect::from_min_size(pos2(seg.min.x + i as f32 * half, seg.min.y), vec2(half, seg.height()));
-            let resp = ui.interact(r, ui.scope_id().with(("tab", i)), Sense::click());
-            let color = if self.tab == tab || resp.hovered() { P.fg } else { P.fg_muted };
-            p.text(r.center(), Align2::CENTER_CENTER, label, semi(text::BODY), color);
-            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                self.tab = tab;
-            }
-        }
-    }
 }
 
-type Totals = [u64; Category::COUNT];
-
-/// One thread that sums legends, the last folder asked first: zooms in a
-/// row queue no work for the folders passed through.
-struct Legends {
-    ask: mpsc::Sender<NodeId>,
-    got: mpsc::Receiver<(NodeId, Totals)>,
-    asked: Option<NodeId>,
+/// What a node is called on screen: the scanned folder by its path.
+pub fn name_of(tree: &Tree, id: NodeId) -> String {
+    if id != tree.root() {
+        return tree.name(id).to_owned();
+    }
+    let path = tree.root_path().display().to_string();
+    // A drive's letter needs no backslash.
+    if path.len() == 3 && path.ends_with(":\\") { path[..2].to_owned() } else { path }
 }
 
-impl Legends {
-    fn new(loaded: Arc<Loaded>, ctx: egui::Context) -> Legends {
-        let (ask, asks) = mpsc::channel::<NodeId>();
-        let (give, got) = mpsc::channel();
-        // It ends with the result view, when `ask` drops.
-        std::thread::spawn(move || {
-            while let Ok(mut id) = asks.recv() {
-                while let Ok(later) = asks.try_recv() {
-                    id = later;
-                }
-                if give.send((id, category::totals(&loaded.scan.tree, &loaded.cats, id))).is_err() {
-                    break;
-                }
-                ctx.request_repaint();
-            }
-        });
-        Legends { ask, got, asked: None }
+/// The menu of an item, on the map and in the list; its zoom goes to
+/// `zoom_to`.
+fn menu(ui: &mut Ui, tree: &Tree, target: NodeId, zoom_to: NodeId, focus: NodeId) -> Option<Event> {
+    let mut event = None;
+    if tree.node(zoom_to).is_dir() && zoom_to != focus && ui.button(t().zoom_in).clicked() {
+        event = Some(Event::Zoom(zoom_to));
+    }
+    if tree.node(target).flags & flags::SYNTHETIC == 0 {
+        if ui.button(t().open_in_files).clicked() {
+            event = Some(Event::Reveal(target));
+        }
+        if ui.button(t().copy_path).clicked() {
+            event = Some(Event::Copy(target));
+        }
+    }
+    ui.separator();
+    if bin::entry(ui, tree, target) {
+        event = Some(Event::Trash(target));
+    }
+    event
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fatshame_scan::{Entry, Scan};
+    use std::time::Duration;
+
+    fn view() -> ResultView {
+        let mut tree = Tree::new("/scan");
+        let dir = Entry { flags: flags::DIR, ..Default::default() };
+        let file = |size| Entry { size, alloc: size, ..Default::default() };
+        let films = tree.push(0, "films", dir);
+        let old = tree.push(films, "old", dir);
+        tree.push(old, "a.mp4", file(4 << 20));
+        tree.push(films, "b.mkv", file(1 << 20));
+        tree.push(0, "notes.pdf", file(2 << 20));
+        tree.finish();
+        let cats = category::categorize(&tree, &|| false).unwrap();
+        ResultView::new(Box::new(Loaded { scan: Scan { tree, engine: Engine::Walk, elapsed: Duration::ZERO, denied: 0 }, cats }))
     }
 
-    /// The totals of `id` once summed; asks for them the first time.
-    fn get(&mut self, id: NodeId) -> Option<Totals> {
-        if self.asked != Some(id) {
-            let _ = self.ask.send(id);
-            self.asked = Some(id);
-        }
-        let totals = self.got.try_iter().filter(|r| r.0 == id).last().map(|r| r.1);
-        if totals.is_some() {
-            // Asked again if the view comes back here after another folder.
-            self.asked = None;
-        }
-        totals
+    fn frame(ctx: &egui::Context, v: &mut ResultView, events: Vec<egui::Event>) -> (Option<Action>, Vec<String>) {
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1100.0, 700.0))), events, ..Default::default() };
+        let mut action = None;
+        let mut out = ctx.run_ui(input, |ui| action = v.show(ui, false, false));
+        out.textures_delta.clear();
+        let texts = out.shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { Some(t.galley.text().to_owned()) } else { None });
+        (action, texts.collect())
+    }
+
+    #[test]
+    fn a_new_scan_opens_the_folder_that_was_in_view() {
+        let mut v = view();
+        v.focus = v.at("films/old").unwrap();
+        assert_eq!(v.trail(), ["films", "old"]);
+        let mut next = view();
+        next.follow(&v.trail());
+        assert_eq!(next.focus_path(), Path::new("/scan/films/old"));
+        // Its folder gone, the nearest one still there.
+        next.follow(&["films".into(), "gone".into(), "old".into()]);
+        assert_eq!(next.focus_path(), Path::new("/scan/films"));
+    }
+
+    #[test]
+    fn what_left_the_disk_leaves_every_part_of_the_page() {
+        let ctx = egui::Context::default();
+        crate::theme::fonts::install(&ctx);
+        let mut v = view();
+        v.focus = v.at("films/old").unwrap();
+        v.list.tab = Tab::Biggest;
+        v.cat = Some(Category::Video as u8);
+        // The search thread runs and holds the tree too.
+        frame(&ctx, &mut v, vec![]);
+        let old = v.at("films/old").unwrap();
+        v.selected = Some(old);
+        v.removed(old);
+        assert_eq!((v.trail(), v.selected), (vec!["films".to_owned()], None), "still in a folder that is gone");
+        assert_eq!(v.tree().node(0).alloc, 3 << 20);
+        v.cat = None;
+        v.list.tab = Tab::Folders;
+        v.home();
+        let (_, texts) = frame(&ctx, &mut v, vec![]);
+        assert!(texts.iter().any(|s| s == "3.00 MB"), "{texts:?}");
+        assert!(!texts.iter().any(|s| s == "old" || s == "a.mp4"), "{texts:?}");
+        // Documents weigh more than the video left: the root's colour too.
+        assert_eq!(v.loaded.cats[0], Category::Document as u8);
+    }
+
+    #[test]
+    fn keys_ask_first_and_the_search_field_keeps_its_own() {
+        let ctx = egui::Context::default();
+        crate::theme::fonts::install(&ctx);
+        let key = |key| vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }];
+        let mut v = view();
+        v.selected = v.at("notes.pdf");
+        frame(&ctx, &mut v, vec![]);
+        assert!(matches!(frame(&ctx, &mut v, key(egui::Key::F5)).0, Some(Action::Rescan)));
+        // Typing in the field: Delete and Backspace are the text's.
+        v.list.text = "x".into();
+        ctx.memory_mut(|m| m.request_focus(list::field()));
+        frame(&ctx, &mut v, vec![]);
+        frame(&ctx, &mut v, key(egui::Key::Delete));
+        assert!(v.bin.shut(), "Delete in the search field asked to move a file");
+        ctx.memory_mut(|m| m.surrender_focus(list::field()));
+        v.list.text.clear();
+        frame(&ctx, &mut v, vec![]);
+        frame(&ctx, &mut v, key(egui::Key::Delete));
+        assert!(matches!(v.bin, Bin::Ask(id) if Some(id) == v.at("notes.pdf")), "a move without a question");
+        frame(&ctx, &mut v, key(egui::Key::Enter));
+        assert!(matches!(v.bin, Bin::Ask(_)));
+        frame(&ctx, &mut v, key(egui::Key::Escape));
+        assert!(v.bin.shut());
+        // Escape shuts a menu first, then lets the types back.
+        v.cat = Some(0);
+        Popup::open_id(&ctx, Id::unique("a menu"));
+        frame(&ctx, &mut v, key(egui::Key::Escape));
+        assert_eq!(v.cat, Some(0));
+        Popup::close_all(&ctx);
+        frame(&ctx, &mut v, key(egui::Key::Escape));
+        assert_eq!(v.cat, None);
     }
 }

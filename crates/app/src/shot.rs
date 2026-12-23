@@ -2,7 +2,7 @@
 //! for `--wait` seconds of real time, then writes its last frame, rendered
 //! by the same CPU rasterizer as the window. For captures on a machine
 //! without a display. `--size WxH`, `--ppp <scale>` and `--hover X,Y` (in
-//! points) set the frame.
+//! points) set the frame, `--drives` which ones are listed.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -11,6 +11,8 @@ use egui::{Event, Pos2, RawInput, Rect, ViewportId, ViewportInfo, pos2, vec2};
 use egui_software_backend::{BufferMutRef, ColorFieldOrder, EguiSoftwareRender};
 
 use crate::Args;
+use crate::drives::Drive;
+use crate::settings::Settings;
 
 pub struct Shot {
     pub out: std::path::PathBuf,
@@ -28,11 +30,18 @@ pub struct Shot {
 
 const SWEEP_FRAMES: usize = 90;
 
-pub fn run(args: Args, shot: Shot) -> Result<(), String> {
+/// A drive of `--drives`: `path|name|label|GB|free GB`.
+pub fn drive(s: &str) -> Option<Drive> {
+    let part: Vec<&str> = s.split('|').collect();
+    let [path, name, label, total, free] = part[..] else { return None };
+    let gb = |s: &str| s.parse::<u64>().ok().map(|n| n << 30);
+    Some(Drive { path: path.into(), name: name.into(), label: label.into(), fs: "NTFS".into(), total: gb(total)?, free: gb(free)? })
+}
+
+pub fn run(args: Args, shot: Shot, settings: Settings) -> Result<(), String> {
     let ctx = egui::Context::default();
     crate::theme::fonts::install(&ctx);
-    crate::theme::style::apply(&ctx);
-    let mut app = crate::app::App::new(&ctx, args);
+    let mut app = crate::app::App::new(&ctx, args, settings, false);
     let (w, h) = shot.size;
     let (pw, ph) = ((w * shot.ppp).round() as usize, (h * shot.ppp).round() as usize);
     let mut render = EguiSoftwareRender::new(ColorFieldOrder::Rgba);

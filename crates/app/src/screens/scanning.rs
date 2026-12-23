@@ -1,4 +1,4 @@
-//! Scanning: a glass sphere fills as the scan reads the disk, with the live
+//! Scanning: the drive's bar fills as the scan reads the disk, with the live
 //! counts under it, and cancel.
 
 use std::path::Path;
@@ -7,17 +7,17 @@ use std::sync::atomic::Ordering;
 use egui::{Align2, Rect, Ui, UiBuilder, pos2, vec2};
 
 use crate::app::Action;
-use crate::fmt;
-use crate::gloss;
 use crate::i18n::t;
 use crate::job::Job;
-use crate::theme::{PALETTE as P, icons, text};
-use crate::widgets::{self, ButtonKind, font};
+use crate::screens::home;
+use crate::theme::{icons, pal, text};
+use crate::widgets::{self, Ruler, font, semi};
+use crate::{fmt, skin};
 
 pub struct State {
     pub job: Job,
-    /// The sphere's level as drawn: it follows the scan's fraction within a
-    /// few frames, so it never jumps.
+    /// The bar's level as drawn: it follows the scan's fraction within a few
+    /// frames, so it never jumps.
     level: f32,
     last: Option<f64>,
     /// Cancel was asked: the screen stays until the scan thread ends, so a
@@ -36,8 +36,7 @@ pub fn show(ui: &mut Ui, s: &mut State) -> Option<Action> {
     let dt = s.last.map_or(0.0, |l| (now - l).clamp(0.0, 0.25)) as f32;
     s.last = Some(now);
     let fraction = s.job.fraction();
-    let target = fraction.unwrap_or(0.38 + 0.04 * (now as f32 * 0.9).sin());
-    s.level += (target - s.level) * (1.0 - (-dt / 0.08).exp());
+    s.level += (fraction.unwrap_or(0.0) - s.level) * (1.0 - (-dt / 0.08).exp());
     ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
 
     // The counts as they are now: they move from the first frame the engine
@@ -47,44 +46,54 @@ pub fn show(ui: &mut Ui, s: &mut State) -> Option<Action> {
     let dirs = pr.dirs.load(Ordering::Relaxed);
     let bytes = pr.bytes.load(Ordering::Relaxed);
 
+    let c = pal();
     let full = ui.max_rect();
+    let side = home::margin(full.width());
+    let column = Rect::from_min_max(pos2(full.min.x + side, full.min.y + (full.height() * 0.085).clamp(20.0, 64.0)), pos2(full.max.x - side, full.max.y));
     let p = ui.painter().clone();
-    // Everything under the sphere takes BELOW points: the sphere gets what is
-    // left, so the cancel button stays in the window at the smallest size.
-    const BELOW: f32 = 286.0;
-    let r = ((full.height() - 48.0 - BELOW) * 0.5).clamp(56.0, 190.0).min(full.width() * 0.3);
-    let top = full.min.y + ((full.height() - 2.0 * r - BELOW) * 0.45).max(16.0);
-    let c = pos2(full.center().x, top + r);
-    gloss::sphere(&p, c, r, s.level, P.liquid, now as f32);
-    if let Some(f) = fraction {
-        let pct = format!("{}", (f * 100.0).floor() as u32);
-        let size = r * 0.42;
-        let nr = widgets::heavy_on_color(&p, c + vec2(-size * 0.12, 0.0), Align2::CENTER_CENTER, &pct, size, P.fg);
-        widgets::heavy_on_color(&p, pos2(nr.max.x + 3.0, nr.min.y + size * 0.2), Align2::LEFT_TOP, "%", size * 0.42, P.fg);
-    }
-
-    let y = c.y + r + 34.0;
-    widgets::heavy(&p, pos2(c.x, y), Align2::CENTER_TOP, &fmt::count(files), text::GIANT, P.fg);
-    p.text(pos2(c.x, y + 64.0), Align2::CENTER_TOP, t().files, font(text::LABEL), P.fg_muted);
-
-    let stats = [(t().folders, fmt::count(dirs)), (t().size, fmt::bytes(bytes)), (t().elapsed, fmt::duration(s.job.elapsed()))];
-    let sw = 160.0;
-    let sy = y + 104.0;
-    for (i, (label, value)) in stats.iter().enumerate() {
-        let x = c.x + (i as f32 - 1.0) * sw;
-        widgets::heavy(&p, pos2(x, sy), Align2::CENTER_TOP, value, text::TITLE + 2.0, P.fg);
-        p.text(pos2(x, sy + 30.0), Align2::CENTER_TOP, *label, font(text::SMALL + 0.5), P.fg_subtle);
-    }
+    let (before, after) = t().scanning.split_once("{name}").unwrap_or((t().scanning, ""));
+    let big = semi(text::HERO);
+    let mut ruler = Ruler::new(ui.ctx(), big.clone());
     let path = s.job.path.display().to_string();
-    p.text(pos2(c.x, sy + 70.0), Align2::CENTER_TOP, format!("{} {}", t().scanning, path), font(text::BODY), P.fg_muted);
+    let room = column.width() - ruler.width(before) - ruler.width(after) - 4.0;
+    let title = format!("{before}{}{after}", ruler.fit_end(&path, room));
+    skin::halo_text(&p, column.min, Align2::LEFT_TOP, &title, big, c.fg);
 
-    let br = Rect::from_center_size(pos2(c.x, sy + 124.0), vec2(200.0, 36.0));
-    let mut child = ui.new_child(UiBuilder::new().max_rect(br).layout(egui::Layout::top_down(egui::Align::Center)));
+    let bar = Rect::from_min_size(pos2(column.min.x, column.min.y + 68.0), vec2(column.width(), home::BAR));
+    let span = match fraction {
+        Some(_) => (0.0, s.level),
+        // No way to tell how far: a piece slides along.
+        None => {
+            let x = (now * 0.45).fract() as f32 * 1.25;
+            (x - 0.25, x)
+        }
+    };
+    skin::tank(&p, bar, span, c.used, 0.0);
+    if let Some(f) = fraction {
+        let says = format!("{} %", (f * 100.0).floor() as u32);
+        let size = semi(text::LABEL);
+        if bar.width() * s.level > 28.0 + widgets::text_width(ui.ctx(), &says, size.clone()) {
+            skin::tank_text(&p, pos2(bar.min.x + 18.0, bar.center().y), Align2::LEFT_CENTER, &says, size);
+        }
+    }
+
+    // The counts, in columns that keep their place as digits come.
+    let stats = [(t().files, fmt::count(files)), (t().folders, fmt::count(dirs)), (t().size, fmt::bytes(bytes)), (t().elapsed, fmt::duration(s.job.elapsed()))];
+    let step = (column.width() / stats.len() as f32).min(190.0);
+    let y = bar.max.y + 32.0;
+    for (i, (label, value)) in stats.iter().enumerate() {
+        let x = column.min.x + i as f32 * step;
+        skin::halo_text(&p, pos2(x, y), Align2::LEFT_TOP, value, semi(text::TITLE + 3.0), c.fg);
+        skin::halo_text(&p, pos2(x, y + 31.0), Align2::LEFT_TOP, label, font(text::BODY), c.muted);
+    }
+
+    let below = Rect::from_min_size(pos2(column.min.x, y + 84.0), vec2(column.width(), 36.0));
+    let mut child = ui.new_child(UiBuilder::new().max_rect(below));
     if s.stopping {
         child.disable();
     }
     let label = if s.stopping { t().stopping } else { t().cancel };
-    let cancel = widgets::button(&mut child, ButtonKind::Glass, label, Some(icons::close));
+    let cancel = widgets::button(&mut child, label, Some(icons::close), None);
     let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
     if !s.stopping && (cancel.clicked() || esc) {
         s.job.cancel();
@@ -95,21 +104,21 @@ pub fn show(ui: &mut Ui, s: &mut State) -> Option<Action> {
 }
 
 pub fn failed(ui: &mut Ui, path: &Path, message: &str) -> Option<Action> {
+    let c = pal();
     let full = ui.max_rect();
-    let card = Rect::from_center_size(full.center(), vec2((full.width() - 80.0).min(560.0), 230.0));
+    let side = home::margin(full.width());
+    let card = Rect::from_min_size(full.min + vec2(side, (full.height() * 0.085).clamp(20.0, 64.0)), vec2((full.width() - 2.0 * side).min(620.0), 230.0));
     let p = ui.painter().clone();
-    gloss::glass(&p, card, widgets::CARD_RADIUS, P.glass, P.glass_edge);
-    let x = card.min.x + 28.0;
-    widgets::heavy(&p, pos2(x, card.min.y + 28.0), Align2::LEFT_TOP, t().scan_failed, text::TITLE + 4.0, P.fg);
-    p.text(pos2(x, card.min.y + 70.0), Align2::LEFT_TOP, path.display().to_string(), font(text::LABEL), P.fg_muted);
-    let g = p.layout(message.to_owned(), font(text::BODY), P.danger, card.width() - 56.0);
-    p.galley(pos2(x, card.min.y + 100.0), g, P.danger);
-    let r = Rect::from_min_size(pos2(x, card.max.y - 64.0), vec2(200.0, 36.0));
-    let mut child = ui.new_child(UiBuilder::new().max_rect(r).layout(egui::Layout::left_to_right(egui::Align::Center)));
-    if widgets::button(&mut child, ButtonKind::Glass, t().back, Some(icons::back)).clicked() {
-        return Some(Action::Home);
-    }
-    None
+    skin::panel(&p, card, c.panel);
+    let (x, w) = (card.min.x + 28.0, card.width() - 56.0);
+    p.text(pos2(x, card.min.y + 26.0), Align2::LEFT_TOP, t().scan_failed, semi(text::TITLE + 3.0), c.fg);
+    let quiet = font(text::LABEL);
+    let path = Ruler::new(ui.ctx(), quiet.clone()).fit_end(&path.display().to_string(), w);
+    p.text(pos2(x, card.min.y + 66.0), Align2::LEFT_TOP, path, quiet, c.muted);
+    p.galley(pos2(x, card.min.y + 98.0), p.layout(message.to_owned(), font(text::BODY), c.danger, w), c.danger);
+    let r = Rect::from_min_size(pos2(x, card.max.y - 60.0), vec2(w, 36.0));
+    let mut child = ui.new_child(UiBuilder::new().max_rect(r));
+    widgets::button(&mut child, t().back, None, None).clicked().then_some(Action::Home)
 }
 
 #[cfg(test)]
@@ -196,8 +205,8 @@ mod tests {
             Outcome::Failed("done".into())
         });
         let mut state = State::new(job);
-        // The smallest window, less the sidebar.
-        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(760.0 - crate::screens::sidebar::WIDTH, 480.0));
+        // The smallest window, less the title bar.
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(760.0, 480.0 - crate::screens::titlebar::Chrome::Caption.height()));
         let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
         let mut out = ctx.run_ui(input, |ui| {
             show(ui, &mut state);

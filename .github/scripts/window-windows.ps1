@@ -41,14 +41,15 @@ function Client {
     $p = New-Object W+P; [W]::ClientToScreen($script:hwnd, [ref]$p) | Out-Null
     [pscustomobject]@{ X = $p.X; Y = $p.Y; W = $r.Rt; H = $r.B }
 }
-# Caption buttons, from the client's right edge: 52 px close, 32 px each
-# for maximize and minimize, 24 px high, 8 px margin (2 when maximized).
+# Caption buttons of the base theme, from the client's right edge: close,
+# maximize, minimize, 46 px each over the bar's 44 px.
 function Button($which) {
     $c = Client
-    $m = if ([W]::IsZoomed($script:hwnd)) { 2 } else { 8 }
-    $x = switch ($which) { 'close' { $c.W - $m - 26 } 'maximize' { $c.W - $m - 68 } 'minimize' { $c.W - $m - 100 } }
-    @(($c.X + $x), ($c.Y + 12))
+    $x = switch ($which) { 'close' { $c.W - 23 } 'maximize' { $c.W - 69 } 'minimize' { $c.W - 115 } }
+    @(($c.X + $x), ($c.Y + 22))
 }
+# A free place on the title bar: left of the gear, which the tabs leave clear.
+function Bar { $c = Client; @(($c.X + $c.W - 138 - 58), ($c.Y + 22)) }
 function PointAt([int]$x, [int]$y) { [W]::SetCursorPos($x, $y) | Out-Null; Start-Sleep -Milliseconds 150 }
 function Down { [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero) }
 function Up { [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero) }
@@ -94,16 +95,18 @@ if ([W]::IsZoomed($script:hwnd)) { Fail 'the restore button did not restore' }
 Write-Host 'restored'
 
 $c = Client
-Drag ($c.X + 400) ($c.Y + 18) 120 80
+$g = Bar
+Drag $g[0] $g[1] 120 80
 $d = Client
 if (($d.X - $c.X) -lt 100 -or ($d.Y - $c.Y) -lt 60) { Fail "the title bar drag moved the window from $($c.X),$($c.Y) to $($d.X),$($d.Y)" }
 Write-Host "dragged: $($c.X),$($c.Y) -> $($d.X),$($d.Y)"
 
-DoubleClick ($d.X + 400) ($d.Y + 18)
+$g = Bar
+DoubleClick $g[0] $g[1]
 if (-not [W]::IsZoomed($script:hwnd)) { Fail 'a double click on the title bar did not maximize' }
 Write-Host 'double click maximized'
-$c = Client
-DoubleClick ($c.X + 400) ($c.Y + 18)
+$g = Bar
+DoubleClick $g[0] $g[1]
 if ([W]::IsZoomed($script:hwnd)) { Fail 'a second double click did not restore' }
 
 # Back where it started, so the corner is on screen after the drag.

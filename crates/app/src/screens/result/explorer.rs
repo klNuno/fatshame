@@ -1,26 +1,24 @@
-//! The explorer beside the bubbles: the scanned tree as folders to open,
-//! biggest first. It follows the map: the focus folder opens and scrolls into
-//! view, a row under the pointer lights its bubble, a click on a folder zooms
-//! the map there.
+//! The folders beside the map: the scanned tree to open, biggest first. It
+//! follows the map: the focus folder opens and scrolls into view, a row under
+//! the pointer lights its tile, a click on a folder zooms the map there.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
 
-use egui::{Align2, CornerRadius, Rect, ScrollArea, Sense, Ui, UiBuilder, pos2, vec2};
-use fatshame_scan::{NONE, NodeId, Tree};
+use egui::{Align2, CursorIcon, Rect, ScrollArea, Sense, Ui, UiBuilder, pos2, vec2};
+use fatshame_scan::{NONE, NodeId, Tree, flags};
 
-use super::bubbles::{self, MapEvent};
+use super::Event;
+use super::map::View;
 use crate::category::Weight;
-use crate::fmt;
-use crate::gloss;
-use crate::i18n::t;
-use crate::theme::{CATEGORY, PALETTE as P, icons, text};
-use crate::widgets::{self, font, semi};
+use crate::i18n::{counted, t};
+use crate::theme::{icons, og, pal, text};
+use crate::widgets::{Ruler, font, swatch};
+use crate::{fmt, skin};
 
-const ROW_H: f32 = 32.0;
-const HEAD_H: f32 = 44.0;
+const ROW_H: f32 = 26.0;
 /// How far each level moves right, and the most all levels may.
-const INDENT: f32 = 14.0;
+const INDENT: f32 = 11.0;
 const INDENT_MAX: f32 = 0.4;
 /// Children shown per folder before a "more" row, and per click on it.
 const PAGE: usize = 200;
@@ -109,6 +107,26 @@ impl Explorer {
         self.dirty = true;
     }
 
+    /// Opens the folders in `top` that hold a quarter of it or more, while
+    /// the rows of all of them fit in `room`.
+    fn unfold(&mut self, tree: &Tree, weight: Weight, top: NodeId, room: usize) {
+        let least = (weight.get(tree, top) / 4).max(1);
+        let mut rows = 1 + tree.children(top).len();
+        let mut to_do = VecDeque::from([top]);
+        while let Some(id) = to_do.pop_front() {
+            // Biggest first: past the first light one, all are.
+            for &k in tree.children(id).iter().take_while(|&&k| weight.get(tree, k) >= least) {
+                let n = tree.children(k).len();
+                if n > 0 && rows + n <= room {
+                    rows += n;
+                    self.open.insert(k);
+                    to_do.push_back(k);
+                }
+            }
+        }
+        self.dirty = true;
+    }
+
     /// Shows the next page of the run of `n` children from rank `from`.
     fn load(&mut self, parent: NodeId, from: usize, n: usize) {
         self.pages.entry(parent).or_default().add(from..from + n.min(PAGE));
@@ -131,45 +149,39 @@ impl Explorer {
         self.dirty = false;
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn show(
-        &mut self,
-        ui: &mut Ui,
-        rect: Rect,
-        tree: &Tree,
-        cats: &[u8],
-        focus: NodeId,
-        selected: Option<NodeId>,
-        hot: Option<NodeId>,
-    ) -> (Option<MapEvent>, Option<NodeId>) {
+    /// Forgets every row: the tree changed.
+    pub fn refresh(&mut self) {
+        self.rows.clear();
+    }
+
+    /// Lists the tree in `body`: what was asked, and the row under the
+    /// pointer.
+    pub fn show(&mut self, ui: &mut Ui, body: Rect, tree: &Tree, cats: &[u8], v: View) -> (Option<Event>, Option<NodeId>) {
         let weight = Weight::of(tree);
         if self.rows.is_empty() {
             self.dirty = true;
         }
-        if self.followed.0 != Some(focus) {
-            self.open_to(tree, focus, true);
-            self.reveal = Some(focus);
-            self.followed.0 = Some(focus);
+        if self.followed.0.is_none() {
+            self.unfold(tree, weight, v.focus, (body.height() / ROW_H) as usize);
         }
-        if self.followed.1 != selected {
-            if let Some(s) = selected {
+        if self.followed.0 != Some(v.focus) {
+            self.open_to(tree, v.focus, true);
+            self.reveal = Some(v.focus);
+            self.followed.0 = Some(v.focus);
+        }
+        if self.followed.1 != v.selected {
+            if let Some(s) = v.selected {
                 self.open_to(tree, s, false);
                 self.reveal = Some(s);
             }
-            self.followed.1 = selected;
+            self.followed.1 = v.selected;
         }
         if self.dirty {
             self.rebuild(tree, weight);
         }
 
-        let p = ui.painter().clone();
-        gloss::glass(&p, rect, widgets::CARD_RADIUS, P.glass, P.glass_edge);
-        let head = Rect::from_min_size(rect.min, vec2(rect.width(), HEAD_H));
-        widgets::section(&p, pos2(head.min.x + 16.0, head.center().y + 2.0), t().explorer);
-
-        let body = Rect::from_min_max(pos2(rect.min.x + 6.0, head.max.y), pos2(rect.max.x - 6.0, rect.max.y - 6.0));
         let mut child = ui.new_child(UiBuilder::new().max_rect(body));
-        child.set_clip_rect(body);
+        child.set_clip_rect(body.intersect(ui.clip_rect()));
         child.spacing_mut().item_spacing.y = 0.0;
         let mut area = ScrollArea::vertical().id_salt("explorer").auto_shrink([false, false]);
         if let Some(r) = self.reveal.take()
@@ -190,86 +202,74 @@ impl Explorer {
         let rows = &self.rows;
         let open = &self.open;
         let menu_target = &mut self.menu_target;
+        let mut names = Ruler::new(ui.ctx(), font(text::BODY - 0.5));
+        let t = pal();
         let out = area.show_rows(&mut child, ROW_H, rows.len(), |ui, range| {
             for &row in &rows[range] {
                 let (rr, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
                 let depth = match row {
                     Row::Node { depth, .. } | Row::More { depth, .. } => depth,
                 };
-                let x0 = rr.min.x + 4.0 + (depth as f32 * INDENT).min(rr.width() * INDENT_MAX);
-                let cy = rr.center().y - 2.0;
-                let p = ui.painter();
+                let x0 = rr.min.x + 10.0 + (depth as f32 * INDENT).min(rr.width() * INDENT_MAX);
+                let cy = rr.center().y;
                 match row {
                     Row::More { parent, from, n, .. } => {
-                        if resp.hovered() {
-                            p.rect_filled(rr, CornerRadius::same(9), P.glass_hover);
-                        }
-                        let s = t().more_items.replace("{n}", &fmt::count(n as u64));
-                        p.text(pos2(x0 + 34.0, rr.center().y), Align2::LEFT_CENTER, s, font(text::SMALL), P.fg_muted);
-                        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        ground(ui, rr, false, resp.hovered());
+                        let s = t_more(n);
+                        ui.painter().text(pos2(x0 + 15.0, cy), Align2::LEFT_CENTER, s, font(text::LIST), t.muted);
+                        if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                             more = Some((parent, from, n));
                         }
                     }
                     Row::Node { id, w, parent_w, .. } => {
                         let node = tree.node(id);
-                        let cat = cats[id as usize] as usize;
                         let is_dir = node.is_dir();
-                        if id == focus {
-                            p.rect_filled(rr, CornerRadius::same(9), gloss::alpha(P.accent, 0.34));
-                        } else if selected == Some(id) || resp.hovered() || hot == Some(id) {
-                            p.rect_filled(rr, CornerRadius::same(9), P.glass_hover);
-                        }
+                        ground(ui, rr, id == v.focus, v.selected == Some(id) || resp.hovered() || v.hot == Some(id));
+                        let mut x = x0 + 15.0;
                         if is_dir && !tree.children(id).is_empty() {
-                            let chev = Rect::from_center_size(pos2(x0 + 8.0, rr.center().y), vec2(18.0, ROW_H));
+                            let chev = Rect::from_center_size(pos2(x0 + 4.5, cy), vec2(18.0, ROW_H));
                             let c = ui.interact(chev, ui.scope_id().with(("chev", id)), Sense::click());
-                            let color = if c.hovered() { P.fg } else { P.fg_subtle };
-                            let open = if open.contains(&id) { 1.0 } else { 0.0 };
-                            icons::chevron(ui.painter(), pos2(x0 + 8.0, cy), 8.0, open, color);
+                            let color = if c.hovered() { t.fg } else { t.subtle };
+                            icons::chevron(ui.painter(), chev.center(), 8.5, if open.contains(&id) { 1.0 } else { 0.0 }, color);
                             if c.clicked() {
                                 toggled = Some(id);
                             }
+                        } else if !is_dir {
+                            swatch(ui.painter(), pos2(x0 + 4.5, cy), 9.0, t.category[cats[id as usize] as usize]);
                         }
                         let p = ui.painter();
-                        // A folder is a shell, as on the map; a file a solid ball.
-                        let dot = pos2(x0 + 24.0, cy);
-                        if is_dir {
-                            let mut mesh = egui::epaint::Mesh::default();
-                            gloss::bubble(&mut mesh, dot, 6.5, gloss::Look { color: CATEGORY[cat], shell: 0.82, presence: 1.0 });
-                            p.add(egui::Shape::mesh(mesh));
-                        } else {
-                            gloss::dot(p, dot, 5.5, CATEGORY[cat]);
+                        if node.flags & flags::DENIED != 0 {
+                            icons::lock(p, Rect::from_center_size(pos2(x + 5.0, cy), vec2(11.0, 11.0)), t.warning);
+                            x += 16.0;
                         }
-                        let x = x0 + 36.0;
-                        let size = fmt::bytes(w);
-                        let sf = if id == focus { semi(text::SMALL) } else { font(text::SMALL) };
-                        let sw = widgets::text_width(ui, &size, sf.clone());
-                        let nf = semi(text::BODY);
-                        let name = widgets::fit(ui, &bubbles::crumb(tree, id), &nf, rr.max.x - 10.0 - sw - 10.0 - x);
-                        p.text(pos2(x, cy), Align2::LEFT_CENTER, name, nf, P.fg);
-                        p.text(pos2(rr.max.x - 10.0, cy), Align2::RIGHT_CENTER, size, sf, P.fg_muted);
+                        let cols = Columns::of(rr);
+                        p.text(pos2(cols.size, cy), Align2::RIGHT_CENTER, fmt::bytes(w), font(text::LIST), t.muted);
                         // Its share of the folder holding it.
-                        let gauge = Rect::from_min_max(pos2(x, rr.max.y - 6.0), pos2(rr.max.x - 10.0, rr.max.y - 3.5));
-                        widgets::bar(p, gauge, (w as f64 / parent_w.max(1) as f64) as f32, CATEGORY[cat]);
+                        if let Some(gauge) = cols.gauge {
+                            skin::gauge(p, gauge, (w as f64 / parent_w.max(1) as f64) as f32, t.gauge);
+                        }
+                        let name = names.fit(&super::name_of(tree, id), cols.name - x);
+                        p.text(pos2(x, cy), Align2::LEFT_CENTER, name, font(text::BODY - 0.5), t.fg);
                         if resp.hovered() {
                             hovered = Some(id);
                         }
                         if resp.clicked() {
                             if !is_dir {
-                                event = Some(MapEvent::Select(id));
-                            } else if id == focus {
+                                event = Some(Event::Select(id));
+                            } else if id == v.focus {
                                 toggled = Some(id);
                             } else {
-                                event = Some(MapEvent::Zoom(id));
+                                event = Some(Event::Zoom(id));
                             }
                         }
                         if resp.secondary_clicked() {
                             *menu_target = Some(id);
-                            event = Some(MapEvent::Select(id));
+                            event = Some(Event::Select(id));
                         }
-                        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                        let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
                         if *menu_target == Some(id) {
                             resp.context_menu(|ui| {
-                                if let Some(e) = bubbles::menu(ui, tree, id, id, focus) {
+                                if let Some(e) = super::menu(ui, tree, id, id, v.focus) {
                                     event = Some(e);
                                 }
                             });
@@ -286,11 +286,50 @@ impl Explorer {
             self.load(parent, from, n);
         }
         // A folder zoomed into from here opens too.
-        if let Some(MapEvent::Zoom(id)) = event {
+        if let Some(Event::Zoom(id)) = event {
             self.open.insert(id);
             self.dirty = true;
         }
         (event, hovered)
+    }
+}
+
+fn t_more(n: usize) -> String {
+    counted(t().more_items, n as u64)
+}
+
+/// Under this width a row has no gauge: its name needs the room.
+const WITH_GAUGE: f32 = 280.0;
+
+/// A row's columns: the right end of its name, the gauge, and the right end
+/// of the size.
+pub struct Columns {
+    pub name: f32,
+    pub gauge: Option<Rect>,
+    pub size: f32,
+}
+
+impl Columns {
+    pub fn of(row: Rect) -> Columns {
+        let size = row.max.x - 10.0;
+        let h = if og() { 8.0 } else { 6.0 };
+        let max = size - 66.0;
+        let gauge = Rect::from_min_max(pos2(max - 54.0, row.center().y - h * 0.5), pos2(max, row.center().y + h * 0.5));
+        if row.width() < WITH_GAUGE {
+            return Columns { name: max, gauge: None, size };
+        }
+        Columns { name: gauge.min.x - 8.0, gauge: Some(gauge), size }
+    }
+}
+
+/// A row's ground: the folder in view, or a row pointed at or selected.
+pub fn ground(ui: &Ui, row: Rect, on: bool, hot: bool) {
+    let row = row.shrink2(vec2(2.0, 0.0));
+    if on && og() {
+        skin::lit(ui.painter(), row.shrink(1.0), 4.0, 1.0);
+        ui.painter().rect_filled(row.shrink(1.0), 4.0, skin::alpha(pal().row_on, 0.6));
+    } else if on || hot {
+        ui.painter().rect_filled(row, 4.0, if on { pal().row_on } else { pal().hover });
     }
 }
 
@@ -358,7 +397,7 @@ fn flatten(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fatshame_scan::{Entry, flags};
+    use fatshame_scan::Entry;
 
     fn sample() -> (Tree, NodeId, NodeId) {
         let mut t = Tree::new("/r");
@@ -394,6 +433,31 @@ mod tests {
         e.toggle(a);
         e.rebuild(&tree, weight);
         assert_eq!(ids(&e).len(), 3, "root, a shut, z.bin");
+    }
+
+    #[test]
+    fn the_heaviest_folders_open_at_first_while_they_fit() {
+        let mut tree = Tree::new("/r");
+        let dir = Entry { flags: flags::DIR, ..Default::default() };
+        let mut folder = |parent, name: &str, files: usize, each: u64| {
+            let id = tree.push(parent, name, dir);
+            (0..files).for_each(|f| _ = tree.push(id, &format!("{name}{f}"), Entry { size: each, alloc: each, ..Default::default() }));
+            id
+        };
+        let users = folder(0, "users", 0, 0);
+        let me = folder(users, "me", 6, 50);
+        let many = folder(0, "many", 400, 1);
+        let light = folder(0, "light", 2, 10);
+        tree.finish();
+        let weight = Weight::of(&tree);
+        let mut e = Explorer::default();
+        e.unfold(&tree, weight, tree.root(), 30);
+        assert!(e.open.contains(&users) && e.open.contains(&me), "a chain of heavy folders opens");
+        assert!(!e.open.contains(&many), "400 rows push the rest out of view");
+        assert!(!e.open.contains(&light));
+        let mut e = Explorer::default();
+        e.unfold(&tree, weight, tree.root(), 6);
+        assert_eq!(e.open, HashSet::from([users]), "no more rows than the list shows");
     }
 
     #[test]

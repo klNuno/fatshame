@@ -1,5 +1,6 @@
 //! Hands a path to the OS file manager or the clipboard.
 
+use std::ffi::OsString;
 use std::path::Path;
 use std::process::Command;
 
@@ -155,17 +156,18 @@ fn explorer_exe(dir: &str) -> String {
     format!("{}\\explorer.exe", dir.trim_end_matches('\\'))
 }
 
-/// Starts this exe again elevated, with the same arguments, through the UAC
+/// Starts this exe again elevated, on a scan of `scan`, through the UAC
 /// prompt. False when it did not start (refused at the prompt, or no UAC).
 #[cfg(windows)]
-pub fn relaunch_elevated() -> bool {
+pub fn relaunch_elevated(scan: Option<&Path>) -> bool {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
     let Ok(exe) = std::env::current_exe() else { return false };
+    let args = relaunch_args(std::env::args_os().skip(1), scan);
     // UTF-16 end to end: an argument may hold unpaired surrogates.
-    let mut params = command_line(std::env::args_os().skip(1).map(|a| a.encode_wide().collect()));
+    let mut params = command_line(args.into_iter().map(|a| a.encode_wide().collect()));
     params.push(0);
     let wide = |s: &std::ffi::OsStr| s.encode_wide().chain(Some(0)).collect::<Vec<u16>>();
     let verb = wide("runas".as_ref());
@@ -180,8 +182,22 @@ pub fn relaunch_elevated() -> bool {
 }
 
 #[cfg(not(windows))]
-pub fn relaunch_elevated() -> bool {
+pub fn relaunch_elevated(_scan: Option<&Path>) -> bool {
     false
+}
+
+/// The arguments of the elevated run: this one's, its scan replaced by
+/// `scan` when a folder is in view.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn relaunch_args(args: impl Iterator<Item = OsString>, scan: Option<&Path>) -> Vec<OsString> {
+    let mut out: Vec<OsString> = args.collect();
+    if let Some(scan) = scan {
+        if let Some(i) = out.iter().position(|a| a == "--scan") {
+            out.drain(i..(i + 2).min(out.len()));
+        }
+        out.extend(["--scan".into(), scan.into()]);
+    }
+    out
 }
 
 const BACKSLASH: u16 = b'\\' as u16;
@@ -229,11 +245,23 @@ fn quote(arg: &[u16]) -> Vec<u16> {
 
 #[cfg(test)]
 mod tests {
-    use super::{command_line, explorer_exe, file_uri, quote};
+    use super::{command_line, explorer_exe, file_uri, quote, relaunch_args};
+    use std::path::Path;
+
+    #[test]
+    fn the_elevated_run_scans_the_folder_in_view() {
+        let run = |args: &[&str], scan: Option<&str>| {
+            let out = relaunch_args(args.iter().map(|a| a.into()), scan.map(Path::new));
+            out.into_iter().map(|a| a.into_string().unwrap()).collect::<Vec<_>>()
+        };
+        assert_eq!(run(&[], Some("C:\\")), ["--scan", "C:\\"]);
+        assert_eq!(run(&["--scan", "D:\\", "--lang", "fr"], Some("C:\\")), ["--lang", "fr", "--scan", "C:\\"]);
+        assert_eq!(run(&["--scan"], None), ["--scan"]);
+    }
 
     #[test]
     fn file_uris_escape_what_a_uri_or_dbus_send_would_split() {
-        let uri = file_uri(std::path::Path::new("/home/me/My Files,v2/été.txt"));
+        let uri = file_uri(Path::new("/home/me/My Files,v2/été.txt"));
         assert_eq!(uri, "file:///home/me/My%20Files%2Cv2/%C3%A9t%C3%A9.txt");
     }
 

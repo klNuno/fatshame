@@ -41,7 +41,7 @@ impl Drive {
     }
 }
 
-/// A full scan needs more than this process has, and the sidebar offers
+/// A full scan needs more than this process has, and the interface offers
 /// it: elevation on Windows, Full Disk Access on macOS. Nothing on Linux,
 /// where a GUI does not run as root.
 pub fn needs_access(admin: bool) -> bool {

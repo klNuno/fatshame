@@ -33,6 +33,8 @@ jobs:
       - run: cargo clippy -p fatshame --features shot --all-targets
       - run: cargo test --workspace
       - run: cargo test -p fatshame --features shot
+      - name: Move a file and a folder to the system's own trash
+        run: cargo test -p fatshame the_systems_own_trash -- --ignored
 
   window:
     name: Window (${{ matrix.os }})

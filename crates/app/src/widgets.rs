@@ -1,12 +1,11 @@
 //! Small painted widgets shared by the screens.
 
-use egui::{
-    Align2, Color32, CornerRadius, FontFamily, FontId, Mesh, Painter, Pos2, Rect, Response, Sense, Shape, Stroke,
-    StrokeKind, Ui, Vec2, vec2,
-};
+use std::collections::HashMap;
 
-use crate::gloss;
-use crate::theme::{self, PALETTE as P, fonts, icons, motion, radius, text};
+use egui::{Align2, Color32, CursorIcon, FontFamily, FontId, Painter, Pos2, Rect, Response, RichText, Sense, Ui, Vec2, pos2, vec2};
+
+use crate::skin;
+use crate::theme::{fonts, mix, motion, og, pal, text};
 
 pub fn font(size: f32) -> FontId {
     FontId::new(size, FontFamily::Proportional)
@@ -16,208 +15,182 @@ pub fn semi(size: f32) -> FontId {
     FontId::new(size, fonts::semibold())
 }
 
-/// Big text in the semibold face.
-pub fn heavy(p: &Painter, pos: Pos2, align: Align2, s: &str, size: f32, color: Color32) -> Rect {
-    p.text(pos, align, s, semi(size), color)
+pub fn text_width(ctx: &egui::Context, s: &str, font: FontId) -> f32 {
+    ctx.fonts_mut(|f| f.layout_no_wrap(s.to_owned(), font, Color32::WHITE).size().x)
 }
 
-/// Heavy text on colour: a soft shadow first, so it reads on any bubble.
-pub fn heavy_on_color(p: &Painter, pos: Pos2, align: Align2, s: &str, size: f32, color: Color32) -> Rect {
-    let off = (size / 22.0).clamp(0.8, 2.0);
-    heavy(p, pos + vec2(0.0, off), align, s, size, P.ink);
-    heavy(p, pos, align, s, size, color)
+/// How wide texts come out in one font, letter by letter: for fitting
+/// thousands of names without laying each one out.
+pub struct Ruler {
+    ctx: egui::Context,
+    font: FontId,
+    seen: HashMap<char, f32>,
 }
 
-pub fn text_width(ui: &Ui, s: &str, font: FontId) -> f32 {
-    ui.ctx().fonts_mut(|f| f.layout_no_wrap(s.to_owned(), font, Color32::WHITE).size().x)
+impl Ruler {
+    pub fn new(ctx: &egui::Context, font: FontId) -> Ruler {
+        Ruler { ctx: ctx.clone(), font, seen: HashMap::new() }
+    }
+
+    fn letter(&mut self, c: char) -> f32 {
+        let (ctx, font) = (&self.ctx, &self.font);
+        *self.seen.entry(c).or_insert_with(|| ctx.fonts_mut(|f| f.glyph_width(font, c)))
+    }
+
+    pub fn width(&mut self, s: &str) -> f32 {
+        s.chars().map(|c| self.letter(c)).sum()
+    }
+
+    /// `s` cut to `max` points, with three dots when cut; "" with no room.
+    pub fn fit(&mut self, s: &str, max: f32) -> String {
+        if self.width(s) <= max {
+            return s.to_owned();
+        }
+        let mut room = max - self.width("...");
+        let mut out = String::new();
+        for c in s.chars() {
+            room -= self.letter(c);
+            if room < 0.0 {
+                break;
+            }
+            out.push(c);
+        }
+        if !out.is_empty() {
+            out.truncate(out.trim_end().len());
+            out.push_str("...");
+        }
+        out
+    }
+
+    /// `s` without its start when it is too long: the end of a path tells
+    /// the most.
+    pub fn fit_end(&mut self, s: &str, max: f32) -> String {
+        if self.width(s) <= max {
+            return s.to_owned();
+        }
+        let mut room = max - self.width("...");
+        let mut from = s.len();
+        for (i, c) in s.char_indices().rev() {
+            room -= self.letter(c);
+            if room < 0.0 {
+                break;
+            }
+            from = i;
+        }
+        if from == s.len() { String::new() } else { format!("...{}", &s[from..]) }
+    }
 }
 
-/// `s` cut to fit `max` points wide, with three dots when cut.
+/// `s` cut to fit `max` points, with three dots when cut.
 pub fn fit(ui: &Ui, s: &str, font: &FontId, max: f32) -> String {
-    if text_width(ui, s, font.clone()) <= max {
-        return s.to_owned();
-    }
-    let chars: Vec<char> = s.chars().collect();
-    let (mut lo, mut hi) = (0usize, chars.len());
-    while lo < hi {
-        let mid = (lo + hi).div_ceil(2);
-        let cand: String = chars[..mid].iter().collect::<String>() + "...";
-        if text_width(ui, &cand, font.clone()) <= max { lo = mid } else { hi = mid - 1 }
-    }
-    if lo == 0 { String::new() } else { chars[..lo].iter().collect::<String>() + "..." }
+    Ruler::new(ui.ctx(), font.clone()).fit(s, max)
 }
 
-/// The small "i" that shows details on hover.
-pub fn info_dot(ui: &mut Ui, tip: &str) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-    let t = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), motion::HOVER);
-    let color = theme::mix(P.fg, t, P.fg_subtle);
-    icons::info(ui.painter(), rect.shrink(1.5), color);
-    resp.on_hover_ui(|ui| {
-        ui.set_max_width(320.0);
-        ui.label(egui::RichText::new(tip).color(P.fg).size(text::BODY));
-    })
-}
-
-pub enum ButtonKind {
-    /// The glossy violet pill: the one main action of a screen.
-    Primary,
-    /// A glass pill.
-    Glass,
+/// 0 to 1 as the pointer comes over `resp`.
+pub fn hover(ui: &Ui, resp: &Response, on: bool) -> f32 {
+    ui.ctx().animate_bool_with_time(resp.id, on && ui.is_enabled(), motion::HOVER)
 }
 
 /// A painted icon: painter, its box, its colour.
 pub type Icon = fn(&Painter, Rect, Color32);
 
-/// A pill button with an optional painted icon.
-pub fn button(ui: &mut Ui, kind: ButtonKind, label_text: &str, icon: Option<Icon>) -> Response {
-    let f = semi(text::BODY);
-    let tw = text_width(ui, label_text, f.clone());
-    let icon_w = if icon.is_some() { 22.0 } else { 0.0 };
-    let size = vec2(tw + icon_w + 34.0, 36.0);
+/// How wide `button` comes out.
+pub fn button_width(ctx: &egui::Context, label: &str, icon: bool) -> f32 {
+    text_width(ctx, label, semi(text::BODY)) + if icon { 22.0 } else { 0.0 } + 28.0
+}
+
+/// A button with an optional painted icon. `color` makes it the main action.
+pub fn button(ui: &mut Ui, label: &str, icon: Option<Icon>, color: Option<Color32>) -> Response {
+    let size = vec2(button_width(ui.ctx(), label, icon.is_some()), 32.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    let enabled = ui.is_enabled();
-    let hover = ui.ctx().animate_bool_with_time(resp.id, resp.hovered() && enabled, motion::HOVER);
-    let pressed = resp.is_pointer_button_down_on();
-    let r = if pressed { rect.shrink(1.0) } else { rect };
+    button_at(ui, rect, &resp, label, icon, color);
+    if ui.is_enabled() { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp }
+}
+
+fn button_at(ui: &Ui, rect: Rect, resp: &Response, label: &str, icon: Option<Icon>, color: Option<Color32>) {
+    let t = pal();
+    let k = hover(ui, resp, resp.hovered() || resp.has_focus());
     let p = ui.painter();
-    let fg = match kind {
-        ButtonKind::Primary => {
-            glossy_pill(p, r, P.accent, hover);
-            P.accent_fg
-        }
-        ButtonKind::Glass => {
-            let fill = gloss_mix(P.glass, P.glass_lit, hover);
-            gloss::glass(p, r, r.height() * 0.5, fill, gloss_mix(P.glass_edge, P.glass_edge_hover, hover));
-            P.fg
-        }
+    skin::plate(p, rect, color, k, resp.is_pointer_button_down_on());
+    let fg = match color {
+        Some(_) if !og() => Color32::WHITE,
+        Some(c) => if luma(c) < 0.45 { Color32::WHITE } else { t.on_tile },
+        None => t.fg,
     };
-    let fg = if enabled { fg } else { with_alpha(fg, 0.45) };
-    let mut x = r.min.x + 17.0;
+    let mut x = rect.min.x + 14.0;
     if let Some(icon) = icon {
-        icon(p, Rect::from_center_size(Pos2::new(x + 8.0, r.center().y), Vec2::splat(16.0)), fg);
-        x += icon_w;
+        icon(p, Rect::from_center_size(pos2(x + 7.0, rect.center().y), Vec2::splat(16.0)), fg);
+        x += 22.0;
     }
-    p.text(Pos2::new(x, r.center().y), Align2::LEFT_CENTER, label_text, f, fg);
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    p.text(pos2(x, rect.center().y), Align2::LEFT_CENTER, label, semi(text::BODY), fg);
 }
 
-/// A round glass button holding one icon.
-pub fn round_button(ui: &mut Ui, icon: Icon, tip: &str) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::click());
-    let enabled = ui.is_enabled();
-    let hover = ui.ctx().animate_bool_with_time(resp.id, resp.hovered() && enabled, motion::HOVER);
-    let p = ui.painter();
-    gloss::glass(p, rect, 18.0, gloss_mix(P.glass, P.glass_lit, hover), gloss_mix(P.glass_edge, P.glass_edge_hover, hover));
-    let fg = if enabled { P.fg } else { with_alpha(P.fg, 0.35) };
-    icon(p, Rect::from_center_size(rect.center(), Vec2::splat(16.0)), fg);
-    let resp = if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
-    resp.on_hover_text(tip)
+fn luma(c: Color32) -> f32 {
+    (0.299 * f32::from(c.r()) + 0.587 * f32::from(c.g()) + 0.114 * f32::from(c.b())) / 255.0
 }
 
-/// The glossy violet of the main action: a vertical gradient, a sheen on its
-/// top half, a rim of light.
-pub fn glossy_pill(p: &Painter, r: Rect, color: Color32, hover: f32) {
-    let top = theme::lighter(color, 0.28 + 0.12 * hover);
-    let bottom = theme::deeper(color, 0.22 - 0.1 * hover);
-    let rounding = CornerRadius::same((r.height() * 0.5) as u8);
-    p.rect_filled(r, rounding, bottom);
-    let mut mesh = Mesh::default();
-    let k = r.height() * 0.5;
-    // A stadium: two half discs and a band, shaded by height.
-    let n = 16;
-    let mut pts = Vec::new();
-    for (cx, start) in [(r.max.x - k, -std::f32::consts::FRAC_PI_2), (r.min.x + k, std::f32::consts::FRAC_PI_2)] {
-        for s in 0..=n {
-            let a = start + std::f32::consts::PI * s as f32 / n as f32;
-            pts.push(Pos2::new(cx + a.cos() * (k - 0.6), r.center().y + a.sin() * (k - 0.6)));
-        }
-    }
-    let shade = |y: f32| {
-        let t = ((y - r.min.y) / r.height()).clamp(0.0, 1.0);
-        theme::mix(bottom, t, top)
+/// An icon alone, its ground showing under the pointer. `on` keeps it lit.
+pub fn icon_button(ui: &mut Ui, rect: Rect, salt: &str, icon: Icon, tip: &str, on: bool) -> Response {
+    let resp = ui.interact(rect, ui.scope_id().with(salt), Sense::click());
+    let k = hover(ui, &resp, resp.hovered() || on);
+    let t = pal();
+    skin::lit(ui.painter(), rect, t.radius, k);
+    // egui fades it where the ui is off.
+    let color = match ui.is_enabled() {
+        _ if og() => t.fg,
+        true => mix(t.fg, k, t.muted),
+        false => t.subtle,
     };
-    mesh.colored_vertex(r.center(), shade(r.center().y));
-    for q in &pts {
-        mesh.colored_vertex(*q, shade(q.y));
-    }
-    let m = pts.len() as u32;
-    for i in 0..m {
-        mesh.add_triangle(0, 1 + i, 1 + (i + 1) % m);
-    }
-    // The sheen: an upper band of white fading down.
-    gloss::glow(
-        &mut mesh,
-        Pos2::new(r.center().x, r.min.y + r.height() * 0.28),
-        r.width() * 0.46,
-        r.height() * 0.26,
-        0.0,
-        gloss::alpha(Color32::WHITE, 0.30),
-    );
-    p.add(Shape::mesh(mesh));
-    p.rect_stroke(r, rounding, Stroke::new(1.0, gloss::alpha(theme::lighter(color, 0.6), 0.7)), StrokeKind::Inside);
+    icon(ui.painter(), Rect::from_center_size(rect.center(), Vec2::splat(16.0)), color);
+    let resp = if ui.is_enabled() { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp };
+    if tip.is_empty() { resp } else { resp.on_hover_text(tip) }
 }
 
-/// A glass pill with text, and a glossy dot or a painted icon before it.
-/// The width `chip` takes for `s`.
-pub fn chip_width(ui: &Ui, s: &str, icon: bool) -> f32 {
-    text_width(ui, s, font(text::SMALL + 0.5)) + if icon { 16.0 } else { 0.0 } + 22.0
+/// What a tooltip says, off its sides: egui gives it the margin of a menu,
+/// whose rows bring their own.
+pub fn tip(ui: &mut Ui, width: f32, says: impl FnOnce(&mut Ui)) {
+    ui.set_max_width(width);
+    egui::Frame::NONE.inner_margin(egui::Margin::symmetric(6, 2)).show(ui, says);
 }
 
-pub fn chip(ui: &mut Ui, s: &str, color: Color32, icon: Option<Icon>) -> Response {
-    let f = font(text::SMALL + 0.5);
-    let icon_w = if icon.is_some() { 16.0 } else { 0.0 };
-    let (rect, resp) = ui.allocate_exact_size(vec2(chip_width(ui, s, icon.is_some()), 28.0), Sense::hover());
-    let p = ui.painter();
-    gloss::glass(p, rect, 14.0, P.glass, P.glass_edge);
-    let mut x = rect.min.x + 11.0;
-    if let Some(icon) = icon {
-        icon(p, Rect::from_center_size(Pos2::new(x + 6.0, rect.center().y), Vec2::splat(12.0)), color);
-        x += icon_w;
-    }
-    p.text(Pos2::new(x, rect.center().y), Align2::LEFT_CENTER, s, f, color);
-    resp
+/// A hint: a title and a sentence under it.
+pub fn hint(ui: &mut Ui, title: &str, why: &str) {
+    tip(ui, 320.0, |ui| {
+        let t = pal();
+        if !title.is_empty() {
+            ui.label(RichText::new(title).font(semi(text::BODY)).color(t.fg));
+        }
+        ui.label(RichText::new(why).color(t.muted).size(text::LIST));
+    });
 }
 
-/// A glossy horizontal bar: a track and `frac` of it filled.
-pub fn bar(p: &Painter, rect: Rect, frac: f32, color: Color32) {
-    let r = CornerRadius::same((rect.height() * 0.5).min(255.0) as u8);
-    p.rect_filled(rect, r, P.track);
-    let frac = frac.clamp(0.0, 1.0);
-    if frac > 0.0 {
-        let w = (rect.width() * frac).max(rect.height().min(rect.width()));
-        let fill = Rect::from_min_size(rect.min, vec2(w, rect.height()));
-        p.rect_filled(fill, r, color);
-        let top = Rect::from_min_size(fill.min + vec2(1.0, 1.0), vec2((w - 2.0).max(0.0), rect.height() * 0.42));
-        p.rect_filled(top, r, gloss::alpha(Color32::WHITE, 0.28));
+/// A square in a category's colour.
+pub fn swatch(p: &Painter, center: Pos2, size: f32, color: Color32) {
+    let r = Rect::from_center_size(center, Vec2::splat(size));
+    let mut m = egui::Mesh::default();
+    skin::rounded(&mut m, r, 2.0, 1.0 / p.pixels_per_point(), &[(0.0, if og() { mix(Color32::WHITE, 0.4, color) } else { color }), (1.0, color)]);
+    p.add(egui::Shape::mesh(m));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_are_cut_at_the_end_and_paths_at_the_start() {
+        let ctx = egui::Context::default();
+        fonts::install(&ctx);
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let mut r = Ruler::new(ui.ctx(), font(12.0));
+            let whole = r.width("Windows/System32/drivers");
+            assert!((whole - text_width(ui.ctx(), "Windows/System32/drivers", font(12.0))).abs() < whole * 0.03);
+            assert_eq!(r.fit("Windows/System32/drivers", whole + 1.0), "Windows/System32/drivers");
+            let cut = r.fit("Windows/System32/drivers", whole * 0.6);
+            assert!(cut.starts_with("Windows/") && cut.ends_with("...") && r.width(&cut) <= whole * 0.6, "{cut}");
+            let end = r.fit_end("Windows/System32/drivers", whole * 0.6);
+            assert!(end.starts_with("...") && end.ends_with("/drivers") && r.width(&end) <= whole * 0.6, "{end}");
+            assert_eq!(r.fit("Windows", 2.0), "");
+        });
+        out.textures_delta.clear();
     }
 }
-
-/// 0 to 1 over the entrance time after `born` (plus `delay`), eased out.
-pub fn entrance(ui: &Ui, born: f64, delay: f64) -> f32 {
-    let now = ui.input(|i| i.time);
-    let t = (((now - born - delay) / motion::ENTRANCE as f64).clamp(0.0, 1.0)) as f32;
-    if t < 1.0 {
-        ui.ctx().request_repaint();
-    }
-    1.0 - (1.0 - t).powi(3)
-}
-
-pub fn with_alpha(c: Color32, a: f32) -> Color32 {
-    c.gamma_multiply(a.clamp(0.0, 1.0))
-}
-
-/// Between two premultiplied colours.
-pub fn gloss_mix(a: Color32, b: Color32, t: f32) -> Color32 {
-    let t = t.clamp(0.0, 1.0);
-    let ch = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
-    Color32::from_rgba_premultiplied(ch(a.r(), b.r()), ch(a.g(), b.g()), ch(a.b(), b.b()), ch(a.a(), b.a()))
-}
-
-/// A one-line section title in the sidebar and the panels.
-pub fn section(p: &Painter, at: Pos2, s: &str) {
-    p.text(at, Align2::LEFT_CENTER, s, semi(text::SMALL + 0.5), P.fg_subtle);
-}
-
-/// The radius used for glass cards.
-pub const CARD_RADIUS: f32 = radius::LG as f32;

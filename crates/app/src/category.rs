@@ -1,6 +1,10 @@
-//! File categories for the treemap colours, from the extension.
+//! File categories for the colours of the map, from the extension.
 
-use fatshame_scan::{flags, NodeId, Tree};
+use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
+
+use fatshame_scan::{NONE, NodeId, Tree, flags};
+
+use crate::subtree;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -22,7 +26,7 @@ impl Category {
     pub fn of_ext(ext: &str) -> Category {
         use Category::*;
         match ext {
-            "mp4" | "mkv" | "avi" | "mov" | "wmv" | "webm" | "m4v" | "flv" | "mpg" | "mpeg" | "ts"
+            "mp4" | "mkv" | "avi" | "mov" | "wmv" | "webm" | "m4v" | "flv" | "mpg" | "mpeg"
             | "m2ts" | "vob" | "3gp" | "bik" | "bk2" | "usm" => Video,
             "jpg" | "jpeg" | "png" | "gif" | "bmp" | "webp" | "tif" | "tiff" | "svg" | "ico"
             | "heic" | "heif" | "avif" | "raw" | "cr2" | "nef" | "arw" | "dng" | "psd" | "xcf"
@@ -34,7 +38,7 @@ impl Category {
             | "pak" | "vpk" | "deb" | "rpm" | "apk" | "jar" | "crate" | "whl" | "zstd" | "br"
             | "squashfs" | "snap" | "xpi" | "nupkg" => Archive,
             "rs" | "c" | "h" | "cc" | "cpp" | "hpp" | "cxx" | "cs" | "java" | "kt" | "py" | "pyc"
-            | "js" | "mjs" | "cjs" | "tsx" | "jsx" | "go" | "rb" | "php" | "swift" | "lua"
+            | "js" | "mjs" | "cjs" | "ts" | "mts" | "cts" | "tsx" | "jsx" | "go" | "rb" | "php" | "swift" | "lua"
             | "sh" | "ps1" | "bat" | "cmd" | "pl" | "pm" | "html" | "htm" | "css" | "scss" | "vue"
             | "svelte" | "json" | "toml" | "yaml" | "yml" | "xml" | "ini" | "cfg" | "conf"
             | "sql" | "gd" | "glsl" | "hlsl" | "wgsl" | "shader" | "cmake" | "mk" | "rlib"
@@ -58,7 +62,7 @@ impl Category {
     }
 }
 
-/// The extension of a file name, lowercased in `buf`, as `Tree::extensions` reads it.
+/// The extension of a file name, lowercased in `buf`; "" for none.
 pub fn ext_of<'a>(name: &str, buf: &'a mut String) -> &'a str {
     buf.clear();
     if let Some(dot) = name.rfind('.')
@@ -90,82 +94,209 @@ impl Weight {
     }
 }
 
-/// One category per node: a file's own, a folder's biggest by bytes on disk.
-/// Folders are summed in a depth-first walk, so memory stays in the depth.
-pub fn categorize(tree: &Tree) -> Vec<u8> {
-    let weight = Weight::of(tree);
-    let mut cats = vec![Category::Other as u8; tree.len()];
-    let mut buf = String::new();
+/// Bytes per category.
+pub type Totals = [u64; Category::COUNT];
+
+/// The category of a file.
+pub fn of_file(tree: &Tree, id: NodeId, buf: &mut String) -> Category {
+    if tree.node(id).flags & flags::SYNTHETIC != 0 {
+        return Category::System;
+    }
+    let name = tree.name(id);
+    // Versioned shared libraries: libfoo.so.1.2
+    if name.contains(".so.") {
+        return Category::Executable;
+    }
+    match ext_of(name, buf) {
+        // What Windows keeps its memory in, under a driver's extension.
+        "sys" if ["pagefile.sys", "hiberfil.sys", "swapfile.sys"].iter().any(|s| name.eq_ignore_ascii_case(s)) => Category::System,
+        ext => Category::of_ext(ext),
+    }
+}
+
+fn biggest(totals: &Totals) -> u8 {
+    (0..Category::COUNT).max_by_key(|&i| totals[i]).unwrap_or(Category::Other as usize) as u8
+}
+
+/// Sums the subtree of `root`, a folder's own bytes (NTFS index clusters) as
+/// System, and tells `folder` the biggest category of every folder in it.
+fn sum(tree: &Tree, root: NodeId, stop: &(dyn Fn() -> bool + Sync), cat: impl Fn(NodeId) -> u8 + Sync, folder: impl Fn(NodeId, u8) + Sync) -> Option<Totals> {
     struct Frame {
         id: NodeId,
         next: usize,
-        acc: [u64; Category::COUNT],
+        acc: Totals,
     }
-    let mut stack = vec![Frame { id: tree.root(), next: 0, acc: [0; Category::COUNT] }];
-    while let Some(top) = stack.last_mut() {
-        let kids = tree.children(top.id);
-        if let Some(&kid) = kids.get(top.next) {
-            top.next += 1;
-            let node = tree.node(kid);
-            if node.is_dir() {
-                stack.push(Frame { id: kid, next: 0, acc: [0; Category::COUNT] });
-            } else {
-                let cat = if node.flags & flags::SYNTHETIC != 0 {
-                    Category::System
+    let weight = Weight::of(tree);
+    let close = |id: NodeId, mut acc: Totals| {
+        acc[Category::System as usize] += weight.get(tree, id).saturating_sub(acc.iter().sum());
+        folder(id, biggest(&acc));
+        acc
+    };
+    let add = |to: &mut Totals, from: &Totals| (0..Category::COUNT).for_each(|i| to[i] += from[i]);
+    let pieces = subtree::pieces(tree, root);
+    let sums = subtree::spread(pieces.runs.len(), stop, &|i| {
+        let mut acc: Totals = Default::default();
+        let mut stack: Vec<Frame> = Vec::new();
+        for &top in pieces.runs[i].1 {
+            let mut at = Some(top);
+            // Depth first; a folder adds up once all it holds has.
+            while let Some(id) = at {
+                if tree.node(id).is_dir() {
+                    stack.push(Frame { id, next: 0, acc: Default::default() });
                 } else {
-                    let name = tree.name(kid);
-                    // Versioned shared libraries: libfoo.so.1.2
-                    if name.contains(".so.") {
-                        Category::Executable
-                    } else {
-                        Category::of_ext(ext_of(name, &mut buf))
+                    stack.last_mut().map_or(&mut acc, |f| &mut f.acc)[cat(id) as usize] += weight.get(tree, id);
+                }
+                at = loop {
+                    let Some(f) = stack.last_mut() else { break None };
+                    if let Some(&kid) = tree.children(f.id).get(f.next) {
+                        f.next += 1;
+                        break Some(kid);
                     }
+                    let f = stack.pop().expect("a frame is open");
+                    let done = close(f.id, f.acc);
+                    add(stack.last_mut().map_or(&mut acc, |f| &mut f.acc), &done);
                 };
-                cats[kid as usize] = cat as u8;
-                top.acc[cat as usize] += weight.get(tree, kid);
             }
-            continue;
         }
-        let mut done = stack.pop().expect("stack is not empty");
-        // The folder's own bytes (NTFS index clusters) count as System.
-        let own = weight.get(tree, done.id).saturating_sub(done.acc.iter().sum());
-        done.acc[Category::System as usize] += own;
-        let best = (0..Category::COUNT).max_by_key(|&i| done.acc[i]).unwrap_or(8);
-        cats[done.id as usize] = best as u8;
-        if let Some(parent) = stack.last_mut() {
-            for i in 0..Category::COUNT {
-                parent.acc[i] += done.acc[i];
-            }
+        acc
+    })?;
+    let mut cut: Vec<Totals> = vec![Default::default(); pieces.cut.len()];
+    for ((parent, _), s) in pieces.runs.iter().zip(&sums) {
+        add(&mut cut[*parent], s);
+    }
+    // Inner folders come after the ones they were cut from.
+    for (i, &(id, parent)) in pieces.cut.iter().enumerate().rev() {
+        cut[i] = close(id, cut[i]);
+        if let Some(parent) = parent {
+            let done = cut[i];
+            add(&mut cut[parent], &done);
         }
     }
-    cats
+    Some(cut[0])
 }
 
-/// Per category under `root`, by `Weight`, folders' own bytes as System, so
-/// the legend adds up to the map.
-pub fn totals(tree: &Tree, cats: &[u8], root: NodeId) -> [u64; Category::COUNT] {
-    let weight = Weight::of(tree);
-    let mut acc = [0u64; Category::COUNT];
-    let mut stack = vec![root];
-    while let Some(id) = stack.pop() {
-        let node = tree.node(id);
-        if node.is_dir() {
-            let kids = tree.children(id);
-            stack.extend_from_slice(kids);
-            // The folder's own bytes, as `categorize` counts them.
-            let held: u64 = kids.iter().map(|&k| weight.get(tree, k)).sum();
-            acc[Category::System as usize] += weight.get(tree, id).saturating_sub(held);
-        } else {
-            acc[cats[id as usize] as usize] += weight.get(tree, id);
+/// One category per node: a file's own, a folder's biggest by weight. `None`
+/// once `stop` said so.
+pub fn categorize(tree: &Tree, stop: &(dyn Fn() -> bool + Sync)) -> Option<Vec<u8>> {
+    const RUN: usize = 1 << 15;
+    let n = tree.len();
+    let files = subtree::spread(n.div_ceil(RUN), stop, &|i| {
+        let mut buf = String::new();
+        (i * RUN..((i + 1) * RUN).min(n))
+            .map(|id| {
+                let id = id as NodeId;
+                AtomicU8::new(if tree.node(id).is_dir() { Category::Other } else { of_file(tree, id, &mut buf) } as u8)
+            })
+            .collect::<Vec<_>>()
+    })?;
+    let cats: Vec<AtomicU8> = files.into_iter().flatten().collect();
+    sum(tree, tree.root(), stop, |id| cats[id as usize].load(Relaxed), |id, cat| cats[id as usize].store(cat, Relaxed))?;
+    Some(cats.into_iter().map(AtomicU8::into_inner).collect())
+}
+
+/// Per category under `root`, by `Weight`, so the strip adds up to the map.
+pub fn totals(tree: &Tree, cats: &[u8], root: NodeId, stop: &(dyn Fn() -> bool + Sync)) -> Option<Totals> {
+    sum(tree, root, stop, |id| cats[id as usize], |_, _| {})
+}
+
+/// The biggest category of the folders above a node taken out, again: for
+/// the small ones, which the map may show as one colour.
+pub fn refresh(tree: &Tree, cats: &mut [u8], from: NodeId) {
+    let mut at = from;
+    while at != NONE && tree.node(at).files < 50_000 {
+        if let Some(totals) = totals(tree, cats, at, &|| false) {
+            cats[at as usize] = biggest(&totals);
         }
+        at = tree.node(at).parent;
     }
-    acc
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fatshame_scan::{Entry, NONE};
+    use fatshame_scan::Entry;
+
+    fn categorize(t: &Tree) -> Vec<u8> {
+        super::categorize(t, &|| false).unwrap()
+    }
+
+    fn totals(t: &Tree, cats: &[u8], root: NodeId) -> Totals {
+        super::totals(t, cats, root, &|| false).unwrap()
+    }
+
+    /// The same sums the plain way: every folder's subtree, children first.
+    fn plain(tree: &Tree) -> (Vec<u8>, Vec<Totals>) {
+        let weight = Weight::of(tree);
+        let mut order = vec![tree.root()];
+        let mut i = 0;
+        while i < order.len() {
+            order.extend_from_slice(tree.children(order[i]));
+            i += 1;
+        }
+        let mut cats = vec![Category::Other as u8; tree.len()];
+        let mut sums: Vec<Totals> = vec![Default::default(); tree.len()];
+        let mut buf = String::new();
+        for &id in order.iter().rev() {
+            let mut acc = sums[id as usize];
+            if tree.node(id).is_dir() {
+                acc[Category::System as usize] += weight.get(tree, id) - acc.iter().sum::<u64>();
+                cats[id as usize] = biggest(&acc);
+            } else {
+                cats[id as usize] = of_file(tree, id, &mut buf) as u8;
+                acc[cats[id as usize] as usize] += weight.get(tree, id);
+            }
+            sums[id as usize] = acc;
+            if tree.node(id).parent != NONE {
+                let up = &mut sums[tree.node(id).parent as usize];
+                (0..Category::COUNT).for_each(|c| up[c] += acc[c]);
+            }
+        }
+        (cats, sums)
+    }
+
+    #[test]
+    fn threads_find_what_a_plain_walk_does() {
+        let t = subtree::tests::sample();
+        let (want, sums) = plain(&t);
+        let cats = categorize(&t);
+        let mut stack = vec![t.root()];
+        while let Some(id) = stack.pop() {
+            assert_eq!(cats[id as usize], want[id as usize], "category of {}", t.name(id));
+            stack.extend_from_slice(t.children(id));
+        }
+        for root in [0, t.children(0)[0], t.children(0)[1], t.children(0)[2]] {
+            assert_eq!(totals(&t, &cats, root), sums[root as usize], "totals of {}", t.name(root));
+        }
+        assert!(super::categorize(&t, &|| true).is_none(), "called off");
+    }
+
+    #[test]
+    fn windows_memory_files_and_typescript_get_their_own_kind() {
+        let mut t = Tree::new("/r");
+        let mut file = |name: &str| t.push(0, name, Entry { size: 1, alloc: 1, ..Default::default() });
+        let (page, hiber, driver) = (file("pagefile.sys"), file("Hiberfil.sys"), file("nvlddmkm.sys"));
+        let (ts, camera) = (file("main.ts"), file("clip.m2ts"));
+        t.finish();
+        let cats = categorize(&t);
+        let cat = |id: NodeId| cats[id as usize];
+        assert_eq!((cat(page), cat(hiber)), (Category::System as u8, Category::System as u8));
+        assert_eq!(cat(driver), Category::Executable as u8);
+        assert_eq!((cat(ts), cat(camera)), (Category::Code as u8, Category::Video as u8));
+    }
+
+    #[test]
+    fn a_folder_changes_kind_with_what_leaves_it() {
+        let mut t = Tree::new("/r");
+        let d = t.push(0, "d", Entry { flags: flags::DIR, ..Default::default() });
+        let v = t.push(d, "a.mkv", Entry { size: 900, alloc: 900, ..Default::default() });
+        t.push(d, "b.rs", Entry { size: 100, alloc: 100, ..Default::default() });
+        t.finish();
+        let mut cats = categorize(&t);
+        assert_eq!(cats[d as usize], Category::Video as u8);
+        assert!(t.remove(v));
+        refresh(&t, &mut cats, d);
+        assert_eq!((cats[d as usize], cats[0]), (Category::Code as u8, Category::Code as u8));
+    }
 
     #[test]
     fn a_folder_takes_its_biggest_category() {
