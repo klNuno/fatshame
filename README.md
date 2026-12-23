@@ -19,11 +19,11 @@ Peak memory of the command-line scanner: 267 MB on the system drive, 354 MB on t
 
 ## Use
 
-fatshame runs on Windows, macOS and Linux.
+fatshame runs on Windows, macOS and Linux. Nothing is signed with a paid certificate, so Windows and macOS ask before they open it the first time.
 
-- **Windows**: download `fatshame.exe`, run it, click a drive. Right-click it and choose "Run as administrator" for the fast scan; without admin rights it still works, with the folder walk. A button on the drives page, and beside the path of a result, restarts it as administrator.
-- **macOS**: open `fatshame.app` (not signed yet: right-click it, Open, the first time). Without Full Disk Access some folders stay closed and show as locked; the button on the drives page opens the system setting. Scanning the startup disk covers both its system and data volumes once.
-- **Linux**: run the `fatshame` binary, or `packaging/linux/install.sh path/to/fatshame` for a menu entry. Each mounted file system shows as a drive; a scan stays on the file system it started on.
+- **Windows**: download [`fatshame.exe`](https://github.com/klNuno/fatshame/releases/latest/download/fatshame.exe), run it, click a drive. If SmartScreen stops it: More info, Run anyway. Right-click it and choose "Run as administrator" for the fast scan; without admin rights it still works, with the folder walk. A button on the drives page, and beside the path of a result, restarts it as administrator.
+- **macOS**: unzip [`fatshame-macos.zip`](https://github.com/klNuno/fatshame/releases/latest/download/fatshame-macos.zip) and open `fatshame.app`. The first time macOS refuses: open System Settings, Privacy & Security, and click Open Anyway at the bottom. Without Full Disk Access some folders stay closed and show as locked; the button on the drives page opens the system setting. Scanning the startup disk covers both its system and data volumes once.
+- **Linux**: unpack [`fatshame-linux-x86_64.tar.gz`](https://github.com/klNuno/fatshame/releases/latest/download/fatshame-linux-x86_64.tar.gz) and run `fatshame`, or `install.sh` for a menu entry. It needs glibc 2.35 or later (Ubuntu 22.04, Debian 12). Each mounted file system shows as a drive; a scan stays on the file system it started on.
 
 Then:
 
