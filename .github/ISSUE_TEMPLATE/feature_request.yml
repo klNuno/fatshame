@@ -1,0 +1,34 @@
+name: Request
+description: Something fatshame should do, or do better.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What are you trying to do?
+      description: The case where you needed it, before the solution you have in mind.
+    validations:
+      required: true
+  - type: textarea
+    id: today
+    attributes:
+      label: How do you do it today?
+      description: By hand, or with which program.
+  - type: input
+    id: system
+    attributes:
+      label: System and version
+      placeholder: Windows 11, fatshame v0.1.0
+    validations:
+      required: true
+  - type: dropdown
+    id: disk
+    attributes:
+      label: Disk, if it matters here
+      options:
+        - It does not matter
+        - NVMe SSD
+        - SATA SSD
+        - Hard disk
+        - USB stick or memory card
+        - Network drive
