@@ -1,0 +1,119 @@
+// The made-up drive of the pictures in the README: the names, the sizes and the
+// scan time are invented. Read by `--tree`, see `listing` in shot.rs.
+root C:
+seconds 1.64
+
+Users/demo/Videos/Screen recordings/2025-11-08 21-14-32.mkv | 38.6G
+Users/demo/Videos/Screen recordings/2025-11-02 20-41-07.mkv | 24.1G
+Users/demo/Videos/Screen recordings/2025-10-19 22-03-55.mkv | 17.8G
+Users/demo/Videos/Screen recordings/2025-09-27 19-20-11.mkv | 9.4G
+Users/demo/Videos/Screen recordings/2025-09-14 18-02-46.mkv | 6.2G
+Users/demo/Videos/Coast trip/drone_raw_01.mov | 11.3G
+Users/demo/Videos/Coast trip/drone_raw_02.mov | 8.7G
+Users/demo/Videos/Coast trip/drone_raw_03.mov | 5.9G
+Users/demo/Videos/Coast trip/final cut.mp4 | 3.1G
+Users/demo/Videos/Coast trip/clip_#.mp4 | 6.4G | 46
+Users/demo/Videos/Birthday/MVI_#.mp4 | 7.2G | 31
+
+Users/demo/Virtual machines/Old test PC/old-test-pc.vhdx | 61.2G
+Users/demo/Virtual machines/Linux/linux.qcow2 | 19.4G
+Users/demo/Virtual machines/Linux/snap.qcow2 | 7.8G
+
+Users/demo/Pictures/Mountains 2024/DSC_#.arw | 14.6G | 412
+Users/demo/Pictures/Mountains 2024/edits/DSC_#.psd | 5.1G | 38
+Users/demo/Pictures/Phone backup/IMG_#.jpg | 9.3G | 4120
+Users/demo/Pictures/Phone backup/VID_#.mp4 | 8.1G | 96
+Users/demo/Pictures/Scans/scan_#.tif | 3.2G | 74
+
+Users/demo/Downloads/old-laptop-backup.zip | 14.9G
+Users/demo/Downloads/linux-installer.iso | 5.8G
+Users/demo/Downloads/linux-installer (1).iso | 5.8G
+Users/demo/Downloads/map-tiles.tar.gz | 4.4G
+Users/demo/Downloads/printer-driver-full.exe | 1.3G
+Users/demo/Downloads/*.zip | 2.1G | 140
+Users/demo/Downloads/*.pdf | 640M | 310
+
+Users/demo/AppData/Local/Temp/setup_#.exe | 6.4G | 17
+Users/demo/AppData/Local/Temp/*.tmp | 4.9G | 41000
+Users/demo/AppData/Local/Browser/Cache/data_# | 4.3G | 9
+Users/demo/AppData/Local/Browser/Cache/f_* | 2.5G | 96000
+Users/demo/AppData/Local/npm-cache/*.tgz | 2.4G | 120
+Users/demo/AppData/Local/npm-cache/*/*.tgz | 2.8G | 180000
+Users/demo/AppData/Local/Programs/Editor/*/*.dll | 2.4G | 9000
+Users/demo/AppData/Local/CrashDumps/*.dmp | 2.6G | 18
+Users/demo/AppData/Local/pip/cache/*/*.whl | 1.9G | 62000
+Users/demo/AppData/Roaming/Chat/media/*.webp | 3.7G | 52000
+Users/demo/AppData/Roaming/Mail/archive.db | 4.9G
+
+Users/demo/Projects/website/node_modules/*/*/*.js | 6.1G | 610000
+Users/demo/Projects/website/node_modules/*/*/*.map | 2.2G | 160000
+Users/demo/Projects/website/.cache/*.pack | 2.2G | 240
+Users/demo/Projects/website/public/hero.mp4 | 1.2G
+Users/demo/Projects/platformer/target/debug/deps/lib*.rlib | 7.7G | 310
+Users/demo/Projects/platformer/target/debug/incremental/*/*.o | 4.6G | 88000
+Users/demo/Projects/platformer/assets/*.png | 1.9G | 2300
+
+Users/demo/Music/Live set #/*.flac | 9.8G | 330
+Users/demo/Documents/Invoices/*.pdf | 1.4G | 210
+Users/demo/Documents/Thesis/figures/*.svg | 720M | 640
+Users/demo/Documents/Thesis/thesis final v3.docx | 410M
+Users/demo/OneDrive/*.docx | 1.1G | 190
+Users/Public/Documents/*.dat | 300M | 40
+
+Games/Hollow Meridian/data/world_00.pak | 24.6G
+Games/Hollow Meridian/data/world_01.pak | 21.3G
+Games/Hollow Meridian/data/skies.pak | 18.9G
+Games/Hollow Meridian/movies/*.bk2 | 6.8G | 64
+Games/Hollow Meridian/audio/voices_en.bnk | 4.2G
+Games/Hollow Meridian/bin/*.dll | 610M | 80
+Games/Farhaven Online/client/data_#.pak | 33.8G | 14
+Games/Farhaven Online/client/sound/*.wem | 5.2G | 7400
+Games/Farhaven Online/logs/*.log | 2.9G | 900
+Games/Night Courier/content/city.pak | 11.7G
+Games/Night Courier/content/cars.pak | 6.3G
+Games/Night Courier/content/radio/*.ogg | 2.8G | 240
+Games/Tiny Orchard/orchard.pak | 1.6G
+
+Windows/WinSxS/ManifestCache/*.bin | 3.1G | 11
+Windows/WinSxS/Temp/*.dll | 2.3G | 34
+Windows/WinSxS/amd64_*/*.dll | 4.2G | 420000
+Windows/WinSxS/amd64_*/*.manifest | 1.1G | 180000
+Windows/WinSxS/x86_*/*.dll | 3.4G | 132000
+Windows/WinSxS/Backup/*.cat | 700M | 24000
+Windows/System32/DriverStore/FileRepository/display.inf_amd64/*.dll | 3.4G | 26
+Windows/System32/DriverStore/FileRepository/*.inf_amd64/*.dll | 1.9G | 21000
+Windows/System32/*.dll | 4.8G | 480
+Windows/System32/*.exe | 900M | 900
+Windows/System32/winevt/Logs/*.evtx | 420M | 380
+Windows/Installer/*.msi | 6.4G | 150
+Windows/SoftwareDistribution/Download/*.cab | 5.7G | 58
+Windows/assembly/*/*.dll | 2.1G | 38000
+Windows/Fonts/*.ttf | 640M | 900
+Windows/Logs/*.log | 1.3G | 1500
+
+Windows.old/Windows/Installer/*.msi | 6.1G | 44
+Windows.old/Windows/WinSxS/amd64_*/*.dll | 5.1G | 330000
+Windows.old/Windows/System32/*.dll | 4.3G | 260
+Windows.old/Users/demo/AppData/*/*.dat | 5.4G | 120000
+
+Program Files/Photo Studio/*.dll | 4.4G | 38
+Program Files/Photo Studio/*/*.dll | 1.8G | 14000
+Program Files/Photo Studio/presets/*.dat | 1.8G | 5200
+Program Files/Video Editor/Media/*.mov | 5.6G | 220
+Program Files/Video Editor/*.dll | 3.6G | 29
+Program Files/Video Editor/*/*.dll | 1.3G | 9800
+Program Files/Code Tools/sdk/*/*/*.h | 2.7G | 210000
+Program Files/Code Tools/sdk/lib/*.lib | 5.1G | 140
+Program Files/Office/root/*.dll | 4.3G | 95
+Program Files (x86)/Code Tools/*.dll | 3.7G | 27
+Program Files (x86)/Code Tools/*/*.dll | 1.8G | 31000
+Program Files (x86)/Common Files/*/*.dll | 1.9G | 9000
+
+ProgramData/Package Cache/*.cab | 8.3G | 70
+ProgramData/Antivirus/Definitions/*.dat | 3.6G | 24
+ProgramData/Search/index.edb | 5.8G
+
+$Recycle.Bin/*.mp4 | 5.7G | 12
+hiberfil.sys | 25.4G
+pagefile.sys | 16G
+swapfile.sys | 16M

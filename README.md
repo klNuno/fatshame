@@ -1,52 +1,131 @@
-# fatshame
+<p align="center">
+  <img src="crates/app/assets/icon-256.png" alt="" width="88" height="88">
+</p>
+<h1 align="center">fatshame</h1>
+<p align="center">See what fills your disk. Free, open source, one file to run.</p>
+<p align="center">
+  <a href="#download">Download</a> ·
+  <a href="#speed">Speed</a> ·
+  <a href="docs/guide.md">Guide</a>
+</p>
 
-See what fills your disk. Fast, free and open source.
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset=".github/assets/theme-dark.webp">
+    <img src=".github/assets/demo.webp" alt="fatshame showing a drive with 694 GB used as nested rectangles. A click zooms into the user's folder, another into Virtual machines, where one 61.2 GB file fills most of the map. Back at the drive, a click on Video lights up the videos and lists them by size." width="100%">
+  </picture>
+</p>
 
-fatshame scans a whole drive in a couple of seconds and shows where the space went: a map where every file is a rectangle as big as the room it takes on disk, inside its folders, with the whole tree beside it and the file types along the bottom. No freemium tier, no nag screen.
+Unlike WizTree, fatshame is open source and free at work. Unlike WinDirStat, it
+also runs on macOS and Linux.
+
+Every file is a rectangle as big as the room it takes on the disk, inside its
+folder. On an NTFS drive, run as administrator, fatshame reads the master file
+table instead of opening folders: a drive of 3.2 million files and folders took
+under two seconds in our test.
+
+## Download
+
+| Your computer | File |
+| --- | --- |
+| Windows 10 or 11, 64-bit | [fatshame.exe](https://github.com/klNuno/fatshame/releases/latest/download/fatshame.exe) |
+| macOS 11 or later, Apple silicon or Intel | [fatshame-macos.zip](https://github.com/klNuno/fatshame/releases/latest/download/fatshame-macos.zip) |
+| Linux, x86-64, glibc 2.35 or later | [fatshame-linux-x86_64.tar.gz](https://github.com/klNuno/fatshame/releases/latest/download/fatshame-linux-x86_64.tar.gz) |
+
+[SHA256SUMS.txt](https://github.com/klNuno/fatshame/releases/latest/download/SHA256SUMS.txt)
+holds the checksum of each file.
+
+There is nothing to install and no account. fatshame makes no network
+connection. Windows and macOS warn at the [first launch](#first-launch).
 
 ## Speed
 
-Running as administrator on an NTFS drive, fatshame reads the volume's master file table straight off the disk and parses it on every core, without opening a single folder. Elsewhere (FAT, exFAT, network shares, a subfolder, no admin rights, macOS, Linux) it walks the folders in parallel.
+Time to scan a whole drive on the same PC. An item is a file or a folder.
 
-Whole-drive scan, same machine (8-core desktop, NVMe SSD), alternated runs, wall time:
+| NTFS drive | fatshame | WizTree 4.34 |
+| --- | --- | --- |
+| 3.2 million items | 1.6 to 1.7&nbsp;s | 4.0 to 4.3&nbsp;s |
+| 4.4 million items | 2.7&nbsp;s | 5.3 to 5.4&nbsp;s |
 
-| Drive | Files and folders | fatshame | WizTree 4.34 |
-| --- | --- | --- | --- |
-| System drive, 694 GB used | 3.2 M | **1.6 to 1.7 s** | 4.0 to 4.3 s |
-| Data drive, 1.87 TB used | 4.4 M | **2.7 s** | 5.3 to 5.4 s |
+Measured before version 0.1.0 on an 8-core desktop with an NVMe SSD: alternated
+runs, wall time, fatshame as administrator. File counts agree within a handful
+and bytes on disk within 0.1 %. No other computer, hard disk or program has
+been compared yet. [How the scan works, what was measured, and how to time your
+own drive](docs/speed.md).
 
-Peak memory of the command-line scanner: 267 MB on the system drive, 354 MB on the data drive. File counts match WizTree's within a handful, bytes on disk within 0.1 %.
+## What it does
 
-## Use
+- Click a folder on the map to zoom in, and press Backspace to go back up. The
+  folder list beside the map follows.
+- Search for a name inside the folder in view, or list its 500 biggest files.
+- Click a file type along the bottom to light it on the map and list its
+  files.
+- Right-click a file or a folder to show it in Explorer, the Finder or your
+  file manager, to copy its path, or to move it to the Recycle Bin or the
+  Trash. fatshame asks first and refuses system folders. If the Recycle Bin
+  cannot hold a file, Windows warns you before it deletes it for good.
+- It draws on the processor, so it also runs in a virtual machine, over remote
+  desktop or on a PC without a graphics driver.
 
-fatshame runs on Windows, macOS and Linux. Nothing is signed with a paid certificate, so Windows and macOS ask before they open it the first time.
+There are two themes: Dark, above, and OG, for those who miss glass and grass.
 
-- **Windows**: download [`fatshame.exe`](https://github.com/klNuno/fatshame/releases/latest/download/fatshame.exe), run it, click a drive. If SmartScreen stops it: More info, Run anyway. Right-click it and choose "Run as administrator" for the fast scan; without admin rights it still works, with the folder walk. A button on the drives page, and beside the path of a result, restarts it as administrator.
-- **macOS**: unzip [`fatshame-macos.zip`](https://github.com/klNuno/fatshame/releases/latest/download/fatshame-macos.zip) and open `fatshame.app`. The first time macOS refuses: open System Settings, Privacy & Security, and click Open Anyway at the bottom. Without Full Disk Access some folders stay closed and show as locked; the button on the drives page opens the system setting. Scanning the startup disk covers both its system and data volumes once.
-- **Linux**: unpack [`fatshame-linux-x86_64.tar.gz`](https://github.com/klNuno/fatshame/releases/latest/download/fatshame-linux-x86_64.tar.gz) and run `fatshame`, or `install.sh` for a menu entry. It needs glibc 2.35 or later (Ubuntu 22.04, Debian 12). Each mounted file system shows as a drive; a scan stays on the file system it started on.
+<p align="center">
+  <img src=".github/assets/theme-og.webp" alt="The same drive in the OG theme: glossy tiles and glass panels over a blue sky and a green hill" width="100%">
+</p>
 
-Then:
+The names, the sizes and the scan time on both pictures are made up.
 
-- Click a folder on the map to zoom in, Backspace or the back mouse button to go back up. A folder that holds little besides one subfolder shows as one, with both names. What is too small to draw is counted in a striped tile.
-- The list beside the map follows it: a click on a folder zooms there, the arrow opens or closes it without zooming.
-- Search by name inside the folder in view, or switch to its 500 biggest files.
-- Click a type along the bottom to light it on the map and list its files, then an extension to narrow them down.
-- Right-click anything to show it in Explorer, the Finder or the file manager, copy its path, or move it to the trash. The trash always asks first, and system files and folders are left alone.
-- The drives are tabs in the title bar. The last result stays in memory while you look at the drives; F5 scans again and comes back to the same folder.
-- The gear holds the theme and the language (your system's, English or French). Two themes: a dark one, and OG, Frutiger Aero with its glass, gel and grass.
+## What it does not do
 
-It draws on the CPU, so it runs on machines without a graphics driver: virtual machines, remote desktop sessions, old PCs.
+- The fast scan needs Windows, an NTFS drive and administrator rights. For
+  everything else (macOS, Linux, exFAT, network shares, a single folder, no
+  administrator rights) fatshame opens the folders one by one on up to 8
+  threads, which takes much longer on a full drive.
+- Past two million files it uses more than 200 MB of memory.
+- On Btrfs, a scan stops at other subvolumes, often `/home`, and they are not
+  listed as drives: pick them as folders.
+- It finds no duplicates, exports nothing and does not follow changes while it
+  is open: press F5 to scan again.
+- The interface is in English and French only.
+- On Linux it was tested on X11, never on Wayland.
+
+## First launch
+
+fatshame has no paid certificate, so Windows and macOS stop it once.
+
+- Windows: if "Windows protected your PC" appears, click More info, then Run
+  anyway. For the fast scan, right-click `fatshame.exe` and choose Run as
+  administrator.
+- macOS: unzip and open `fatshame.app`. When macOS refuses, open System
+  Settings, Privacy & Security, and click Open Anyway at the bottom. On macOS 11
+  and 12 the button is in System Preferences, Security & Privacy, General.
+- Linux: unpack the archive and run `./fatshame`, or `./install.sh` to add it
+  to your menu. On Debian or Ubuntu without a desktop, install
+  `libxkbcommon-x11-0` first.
+
+The binaries are built and tested by
+[GitHub Actions](.github/workflows/release.yml) from the tagged source.
 
 ## Build
+
+With a stable [Rust](https://rustup.rs) toolchain and a C compiler (on Windows,
+the Visual Studio Build Tools):
 
 ```
 cargo build --release
 ```
 
-On Linux the build needs nothing beyond Rust. On macOS, `packaging/macos/bundle.sh target/release/fatshame dist` wraps the binary in `dist/fatshame.app`.
-
-`crates/scan` holds the engines and the size tree, with a benchmark CLI: `cargo run --release -p fatshame-scan --bin fatshame-cli -- C:\ --json`. `crates/app` is the egui interface.
+The program is `target/release/fatshame`. On macOS,
+`packaging/macos/bundle.sh target/release/fatshame dist` wraps it in
+`dist/fatshame.app`. [CONTRIBUTING.md](.github/CONTRIBUTING.md) lists the
+checks a change has to pass.
 
 ## License
 
-MIT OR Apache-2.0, at your option. The icons, the window code and the CPU rasterizer are adapted from [accshift](https://github.com/klNuno/accshift) (MIT), itself built on [egui_software_backend](https://github.com/DGriffin91/egui_software_backend) (MIT OR Apache-2.0). On macOS and Linux the text is set in [Inter](https://rsms.me/inter/) (SIL Open Font License 1.1, `crates/app/assets/fonts/OFL.txt`).
+[MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
+
+The icons, the window code and the CPU rasterizer come from
+[accshift](https://github.com/klNuno/accshift) (MIT). The rasterizer started as
+[egui_software_backend](https://github.com/DGriffin91/egui_software_backend)
+(MIT or Apache-2.0). On macOS and Linux the text is set in
+[Inter](https://rsms.me/inter/) (SIL Open Font License 1.1).

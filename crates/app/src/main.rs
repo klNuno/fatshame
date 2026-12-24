@@ -50,6 +50,9 @@ pub struct Args {
     /// `--drives "path|name|label|GB|free GB;..."`: stand in for the real ones.
     #[cfg(feature = "shot")]
     pub drives: Vec<drives::Drive>,
+    /// `--tree <file>`: a made-up drive to show, see `shot::listing`.
+    #[cfg(feature = "shot")]
+    pub tree: Option<PathBuf>,
 }
 
 fn parse_args() -> Args {
@@ -83,7 +86,9 @@ fn parse_args() -> Args {
             #[cfg(feature = "shot")]
             Some("--drives") => args.drives = value().unwrap_or_default().split(';').filter_map(shot::drive).collect(),
             #[cfg(feature = "shot")]
-            Some(flag @ ("--shot" | "--size" | "--ppp" | "--wait" | "--hover" | "--click" | "--sweep")) => {
+            Some("--tree") => args.tree = it.next().map(PathBuf::from),
+            #[cfg(feature = "shot")]
+            Some(flag @ ("--shot" | "--size" | "--ppp" | "--wait" | "--hover" | "--click" | "--sweep" | "--play" | "--frames")) => {
                 let flag = flag.to_string();
                 let v = value().unwrap_or_default();
                 let s = args.shot.get_or_insert_with(|| shot::Shot {
@@ -94,13 +99,23 @@ fn parse_args() -> Args {
                     hover: None,
                     click: None,
                     sweep: None,
+                    play: Vec::new(),
+                    frames: None,
                 });
                 let pair = |v: &str, sep| v.split_once(sep).and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)));
                 match flag.as_str() {
                     "--shot" => s.out = v.into(),
                     "--size" => s.size = pair(&v, 'x').unwrap_or(s.size),
                     "--ppp" => s.ppp = v.parse().unwrap_or(s.ppp),
-                    "--wait" => s.wait = v.parse().unwrap_or(s.wait),
+                    "--wait" => s.wait = shot::secs(&v).map_or(s.wait, |w| w as f32),
+                    "--frames" => s.frames = Some(v.into()),
+                    "--play" => match shot::steps(&v) {
+                        Ok(steps) => s.play = steps,
+                        Err(e) => {
+                            eprintln!("fatshame: --play: {e}");
+                            std::process::exit(2);
+                        }
+                    },
                     "--click" => s.click = pair(&v, ',').map(|(x, y)| egui::pos2(x, y)),
                     "--sweep" => {
                         let n: Vec<f32> = v.split(',').filter_map(|x| x.parse().ok()).collect();

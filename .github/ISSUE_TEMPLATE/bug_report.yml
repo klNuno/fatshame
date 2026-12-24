@@ -1,0 +1,61 @@
+name: Bug report
+description: Something crashes, shows a wrong size or does not work.
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you saw, and what you expected. Hide names in a capture you do not want public.
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      placeholder: Windows 11 24H2, macOS 15.2, Ubuntu 24.04 on X11
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: fatshame version
+      description: The number of the release you downloaded, or the commit you built.
+      placeholder: v0.1.0
+    validations:
+      required: true
+  - type: dropdown
+    id: disk
+    attributes:
+      label: Disk
+      options:
+        - NVMe SSD
+        - SATA SSD
+        - Hard disk
+        - USB stick or memory card
+        - Network drive
+        - Virtual machine disk
+        - I do not know
+    validations:
+      required: true
+  - type: input
+    id: filesystem
+    attributes:
+      label: File system
+      description: On Windows, right-click the drive and open Properties.
+      placeholder: NTFS, exFAT, APFS, ext4, Btrfs
+  - type: dropdown
+    id: admin
+    attributes:
+      label: On Windows, was it run as administrator?
+      options:
+        - "Yes"
+        - "No"
+        - Not on Windows
+    validations:
+      required: true
+  - type: textarea
+    id: sizes
+    attributes:
+      label: For a wrong size
+      description: The size fatshame shows, the size another program shows, and the name of that program.

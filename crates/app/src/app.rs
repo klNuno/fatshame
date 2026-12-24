@@ -86,6 +86,10 @@ impl App {
         } else if let Some(path) = args.scan.clone() {
             app.start(path, ctx);
         }
+        #[cfg(feature = "shot")]
+        if let Some(file) = args.tree.clone() {
+            app.screen = Screen::Scanning(Box::new(scanning::State::new(Job::listing(file, ctx.clone()))));
+        }
         app.pending = Some(args);
         app
     }
