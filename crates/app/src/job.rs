@@ -69,6 +69,19 @@ impl Job {
         })
     }
 
+    /// A made-up drive read from a file, for captures.
+    #[cfg(feature = "shot")]
+    pub fn listing(file: PathBuf, ctx: egui::Context) -> Job {
+        Job::spawn(file.clone(), ctx, move |p| match crate::shot::listing(&file) {
+            Ok(scan) => prepare(scan, p),
+            // A capture of the error page would pass for a good one.
+            Err(e) => {
+                eprintln!("fatshame: --tree: {e}");
+                std::process::exit(2);
+            }
+        })
+    }
+
     /// Runs `work` on the scan thread.
     pub fn spawn(path: PathBuf, ctx: egui::Context, work: impl FnOnce(&Progress) -> Outcome + Send + 'static) -> Job {
         let progress = Arc::new(Progress::default());
