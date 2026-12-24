@@ -48,6 +48,6 @@ jobs:
           | macOS 11 and later, Apple silicon and Intel | \`fatshame-macos.zip\` |
           | Linux, x86-64, glibc 2.35 and later | \`fatshame-linux-x86_64.tar.gz\` |
 
-          Nothing is signed with a paid certificate: [how to open it the first time]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/README.md#use).
+          Nothing is signed with a paid certificate: [how to open it the first time]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/README.md#first-launch).
           EOF
           gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "$GITHUB_REF_NAME" --notes-file ../notes.md --generate-notes *
