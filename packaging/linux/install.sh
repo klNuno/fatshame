@@ -1,6 +1,6 @@
 #!/bin/sh
 # Installs fatshame for the current user: the binary in ~/.local/bin, a menu
-# entry and its icon. `PREFIX=/usr/local sudo ./install.sh` installs it for
+# entry and its icon. `sudo env PREFIX=/usr/local ./install.sh` installs it for
 # every user instead.
 #   ./install.sh [path/to/fatshame]
 set -eu
